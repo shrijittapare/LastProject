@@ -1,0 +1,38 @@
+. Frontend & Desktop UI/UX
+🟡 Medium to High Impact
+Interactive Visual Bounding Box & Tampering Overlay
+
+Current State: 
+
+ChequeViewer.jsx
+ only displays suspicious regions as pill badges at the top-right corner; OCR bounding boxes are not drawn on the image.
+Improvement:
+Implement an SVG/HTML5 Canvas layer directly on top of the cheque image.
+Draw interactive bounding boxes for Payee, Date, Amount, Signature, and MICR.
+Color-code bounding boxes: 🟢 Green (high confidence), 🟡 Yellow (low confidence), 🔴 Red (tampering/mismatch detected).
+Allow hovering to highlight corresponding extracted text fields.
+Dual-Sided (Front & Back) Cheque Support
+
+Current State: Only single image upload is supported.
+Improvement: Cheque clearing rules require scanning both front and back (for endorsement signatures, account numbers, and banker clearing stamps). Support dual-sided uploads and synchronized viewing.
+Manual Field Correction & Reviewer Decision Workflow
+
+Current State: Results are read-only.
+Improvement:
+Allow tellers to manually correct misread OCR fields (e.g. correcting a misrecognized digit in the account number).
+Provide an Auditor Action Panel: "Approve", "Flag for Secondary Review", "Reject", with mandatory reason codes and audit remarks.
+Forensic PDF Report Generation
+
+Current State: 
+
+electron/main.js
+ has an unused save-file IPC handler.
+Improvement: Add a "Download Forensic Report" button generating a branded PDF containing:
+High-resolution cheque image with annotated fraud zones.
+Signature comparison visualization.
+Extracted structured fields vs bank master data.
+Complete audit timeline with timestamp and operator ID.
+Batch Processing & Advanced Filtering
+
+Provide multi-file drag-and-drop batch upload.
+Filter and sort the Cheque List by Risk Level (High, Medium, Low), Decision, Date Range, and Bank Name.
