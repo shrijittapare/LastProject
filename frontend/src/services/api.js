@@ -1,0 +1,52 @@
+import axios from 'axios';
+
+const API_BASE_URL = 'http://localhost:5000';
+
+const api = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+export const chequeAPI = {
+  uploadCheque: async (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await api.post('/api/cheques/upload', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+    return response.data;
+  },
+
+  getCheques: async () => {
+    const response = await api.get('/api/cheques');
+    return response.data;
+  },
+
+  getChequeDetails: async (id) => {
+    const response = await api.get(`/api/cheques/${id}`);
+    return response.data;
+  },
+
+  analyzeCheque: async (id) => {
+    const response = await api.post(`/api/cheques/${id}/analyze`);
+    return response.data;
+  },
+};
+
+export const auditAPI = {
+  getAuditLogs: async () => {
+    const response = await api.get('/api/audit-logs');
+    return response.data;
+  },
+
+  getRecentLogs: async (hours = 24) => {
+    const response = await api.get(`/api/audit-logs/recent?hours=${hours}`);
+    return response.data;
+  },
+};
+
+export default api;
