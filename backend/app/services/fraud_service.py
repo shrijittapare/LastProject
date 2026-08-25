@@ -1,103 +1,260 @@
 import json
 import re
-from typing import Dict
+import cv2
+from typing import Dict, Optional, List
+from .amount_validator import AmountValidator
+from .signature_service import SignatureService
+from .micr_service import MICRService
+from .forensics_service import ForensicsService
 
 class FraudService:
+    """
+    Unified Multi-Modal Cheque Fraud Detection Engine.
+    Combines:
+    1. NLP Amount Words vs Figures Cross-Verification
+    2. Image Forensics (ELA Tampering, Ink Consistency, Erasure)
+    3. MICR / CTS-2010 Band Validation
+    4. Siamese / Feature-based Signature Verification
+    5. Duplicate Cheque Detection (Perceptual Hashing)
+    6. Suspicious Keyword & Field Integrity Rules
+    """
+
     def __init__(self):
-        """Initialize fraud detection service"""
-        # Common fraud indicators
+        self.signature_service = SignatureService()
+        self.micr_service = MICRService()
         self.fraud_keywords = [
-            "alter", "change", "modify", "overwrite", "correction"
+            "alter", "change", "modify", "overwrite", "correction",
+            "cancel", "duplicate", "sample", "specimen", "void", "test"
         ]
-        
-        # Amount patterns
-        self.amount_pattern = r'\$?\d{1,3}(?:,\d{3})*(?:\.\d{2})?'
-    
-    def analyze_fraud(self, ocr_result: Dict) -> Dict:
-        """Analyze OCR results for fraud indicators"""
+
+    def analyze_fraud(
+        self,
+        ocr_result: Dict,
+        image_path: str,
+        reference_specimen_path: Optional[str] = None,
+        existing_hashes: Optional[List[str]] = None
+    ) -> Dict:
+        """
+        Perform comprehensive multi-modal fraud analysis on a cheque image.
+        """
         text = ocr_result.get("text", "").lower()
-        confidence = ocr_result.get("confidence", 0)
-        
+        confidence = float(ocr_result.get("confidence", 0.0))
+        extracted_fields = ocr_result.get("extracted_fields", {})
+
         fraud_score = 0.0
         suspicious_regions = []
-        
-        # Check 1: Low OCR confidence (more lenient threshold)
-        if confidence < 0.5:
-            fraud_score += 20
-            suspicious_regions.append({
-                "type": "low_confidence",
-                "description": "Low OCR confidence indicates potential tampering",
-                "severity": "medium"
-            })
-        
-        # Check 2: Fraud keywords
-        for keyword in self.fraud_keywords:
-            if keyword in text:
-                fraud_score += 15
+
+        # Load image for CV and Forensics
+        cv_img = cv2.imread(image_path)
+        if cv_img is None:
+            raise ValueError(f"Failed to read cheque image for analysis: {image_path}")
+
+        # -------------------------------------------------------------
+        # 1. PERCEPTUAL HASH & DUPLICATE CHEQUE CHECK
+        # -------------------------------------------------------------
+        phash = ForensicsService.compute_phash(cv_img)
+        dhash = ForensicsService.compute_dhash(cv_img)
+        is_duplicate = False
+        duplicate_distance = 64
+
+        if existing_hashes:
+            for ex_hash in existing_hashes:
+                dist = ForensicsService.hamming_distance(phash, ex_hash)
+                if dist < duplicate_distance:
+                    duplicate_distance = dist
+                if dist <= 4:  # Exact or near-identical image match
+                    is_duplicate = True
+                    fraud_score += 50.0
+                    suspicious_regions.append({
+                        "type": "duplicate_cheque",
+                        "description": f"DUPLICATE DETECTED: This cheque image has already been presented (Hamming distance: {dist})",
+                        "severity": "high"
+                    })
+                    break
+
+        # -------------------------------------------------------------
+        # 2. LEGAL AMOUNT (WORDS) VS COURTESY AMOUNT (FIGURES)
+        # -------------------------------------------------------------
+        amount_figures = extracted_fields.get("amount_figures") or extracted_fields.get("amount")
+        amount_words = extracted_fields.get("amount_words")
+
+        amount_validation = AmountValidator.validate_amount_consistency(amount_figures, amount_words)
+        if not amount_validation.get("is_matched", False):
+            penalty = amount_validation.get("fraud_penalty", 0.0)
+            if penalty > 0:
+                fraud_score += penalty
                 suspicious_regions.append({
-                    "type": "suspicious_keyword",
-                    "description": f"Found fraud indicator: '{keyword}'",
+                    "type": "amount_discrepancy",
+                    "description": amount_validation.get("message"),
+                    "severity": "high" if penalty >= 30.0 else "medium"
+                })
+
+        # -------------------------------------------------------------
+        # 3. MICR / CTS-2010 VALIDATION
+        # -------------------------------------------------------------
+        micr_text = extracted_fields.get("micr_raw") or text
+        micr_validation = self.micr_service.parse_micr_from_text(micr_text)
+        if not micr_validation.get("is_valid", False):
+            micr_penalty = micr_validation.get("fraud_penalty", 15.0)
+            fraud_score += micr_penalty
+            suspicious_regions.append({
+                "type": "invalid_micr",
+                "description": micr_validation.get("message"),
+                "severity": "medium" if micr_penalty < 25.0 else "high"
+            })
+
+        # -------------------------------------------------------------
+        # 4. ERROR LEVEL ANALYSIS (ELA) FOR DIGITAL ALTERATION
+        # -------------------------------------------------------------
+        try:
+            ela_score, _ = ForensicsService.perform_error_level_analysis(image_path)
+            if ela_score > 60.0:
+                fraud_score += 25.0
+                suspicious_regions.append({
+                    "type": "digital_tampering_ela",
+                    "description": f"High digital alteration index detected ({ela_score}/100) indicating edited text or pasted regions",
                     "severity": "high"
                 })
-        
-        # Check 3: Multiple amount patterns (potential alteration)
-        amounts = re.findall(self.amount_pattern, text)
-        if len(amounts) > 2:
-            fraud_score += 25
+            elif ela_score > 40.0:
+                fraud_score += 10.0
+                suspicious_regions.append({
+                    "type": "compression_artifacts",
+                    "description": f"Minor compression discrepancy ({ela_score}/100)",
+                    "severity": "low"
+                })
+        except Exception as e:
+            ela_score = 0.0
+
+        # -------------------------------------------------------------
+        # 5. INK DISCREPANCY & MULTIPLE PEN OVERWRITING
+        # -------------------------------------------------------------
+        ink_analysis = ForensicsService.detect_ink_discrepancy(cv_img)
+        if ink_analysis.get("is_suspicious", False):
+            fraud_score += 20.0
             suspicious_regions.append({
-                "type": "multiple_amounts",
-                "description": f"Multiple amount patterns detected: {amounts}",
+                "type": "ink_inconsistency",
+                "description": ink_analysis.get("message"),
+                "severity": "medium"
+            })
+
+        # -------------------------------------------------------------
+        # 6. WHITEOUT / ERASURE / INPAINTING DETECTION
+        # -------------------------------------------------------------
+        erasure_analysis = ForensicsService.detect_inpainting_and_whiteout(cv_img)
+        if erasure_analysis.get("is_suspicious", False):
+            fraud_score += 15.0
+            suspicious_regions.append({
+                "type": "whiteout_erasure",
+                "description": erasure_analysis.get("message"),
+                "severity": "medium"
+            })
+
+        # -------------------------------------------------------------
+        # 7. SIGNATURE VERIFICATION
+        # -------------------------------------------------------------
+        signature_analysis = self.signature_service.verify_signatures(
+            current_image_path_or_array=cv_img,
+            reference_image_path_or_array=reference_specimen_path
+        )
+        sig_verdict = signature_analysis.get("decision")
+        if sig_verdict == "mismatch":
+            fraud_score += 45.0
+            suspicious_regions.append({
+                "type": "signature_forgery",
+                "description": signature_analysis.get("message"),
                 "severity": "high"
             })
-        
-        # Check 4: Check for date patterns (DD/MM/YYYY, MM/DD/YYYY, etc.)
-        date_pattern = r'\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}'
-        if not re.search(date_pattern, text):
-            fraud_score += 5
+        elif sig_verdict == "suspicious":
+            fraud_score += 20.0
             suspicious_regions.append({
-                "type": "missing_date",
-                "description": "No date pattern detected",
+                "type": "signature_suspicious",
+                "description": signature_analysis.get("message"),
+                "severity": "medium"
+            })
+        elif sig_verdict == "missing_signature":
+            fraud_score += 30.0
+            suspicious_regions.append({
+                "type": "missing_signature",
+                "description": "Cheque is unsigned or signature region is blank",
+                "severity": "high"
+            })
+
+        # -------------------------------------------------------------
+        # 8. RULE-BASED CHECKS (KEYWORDS, CONFIDENCE, DATES)
+        # -------------------------------------------------------------
+        # Low OCR confidence
+        if confidence < 0.50 and confidence > 0.0:
+            fraud_score += 15.0
+            suspicious_regions.append({
+                "type": "low_ocr_confidence",
+                "description": f"Low OCR text clarity ({int(confidence*100)}%) indicating degraded cheque or tampering",
+                "severity": "medium"
+            })
+
+        # Fraud / Void keywords
+        for keyword in self.fraud_keywords:
+            if keyword in text:
+                fraud_score += 20.0
+                suspicious_regions.append({
+                    "type": "suspicious_keyword",
+                    "description": f"Found high-risk indicator term: '{keyword.upper()}'",
+                    "severity": "high"
+                })
+                break
+
+        # Missing Payee or Date
+        if not extracted_fields.get("payee"):
+            fraud_score += 10.0
+            suspicious_regions.append({
+                "type": "missing_payee",
+                "description": "Payee name could not be identified",
                 "severity": "low"
             })
-        
-        # Cap score at 100
-        fraud_score = min(fraud_score, 100)
-        
-        # Determine risk level
-        if fraud_score < 30:
+
+        if not extracted_fields.get("date"):
+            fraud_score += 10.0
+            suspicious_regions.append({
+                "type": "missing_date",
+                "description": "Cheque issue date could not be extracted",
+                "severity": "low"
+            })
+
+        # -------------------------------------------------------------
+        # FINAL SCORE & DECISION COMPUTATION
+        # -------------------------------------------------------------
+        fraud_score = min(100.0, max(0.0, round(fraud_score, 2)))
+
+        if fraud_score < 30.0:
             risk_level = "low"
             decision = "approve"
-        elif fraud_score < 60:
+        elif fraud_score < 60.0:
             risk_level = "medium"
             decision = "flag"
         else:
             risk_level = "high"
             decision = "reject"
-        
+
+        # Forensic metadata dictionary
+        forensic_details = {
+            "perceptual_hash": phash,
+            "difference_hash": dhash,
+            "is_duplicate": is_duplicate,
+            "ela_tampering_score": round(ela_score, 2) if 'ela_score' in locals() else 0.0,
+            "ink_discrepancy_score": ink_analysis.get("discrepancy_score", 0.0),
+            "erasure_score": erasure_analysis.get("erasure_score", 0.0),
+            "amount_validation": amount_validation,
+            "micr_validation": micr_validation,
+            "signature_analysis": signature_analysis
+        }
+
         return {
             "score": fraud_score,
             "risk_level": risk_level,
             "decision": decision,
-            "suspicious_regions": json.dumps(suspicious_regions)
-        }
-    
-    def verify_signature(self, reference_signature: str, current_signature: str) -> Dict:
-        """Placeholder for signature verification using Siamese CNN"""
-        # This is a placeholder - in production, this would use a trained Siamese CNN
-        # For now, return a mock similarity score
-        
-        # Mock implementation - would be replaced with actual ML model
-        similarity_score = 0.85  # Mock value
-        
-        if similarity_score > 0.8:
-            decision = "match"
-        elif similarity_score > 0.6:
-            decision = "uncertain"
-        else:
-            decision = "mismatch"
-        
-        return {
-            "similarity_score": similarity_score,
-            "decision": decision,
-            "confidence": 0.9
+            "suspicious_regions": json.dumps(suspicious_regions),
+            "phash": phash,
+            "micr_data": micr_validation,
+            "signature_data": signature_analysis,
+            "amount_data": amount_validation,
+            "forensic_details": forensic_details
         }

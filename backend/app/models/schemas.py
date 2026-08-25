@@ -1,19 +1,30 @@
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from datetime import datetime
 
 class ChequeBase(BaseModel):
     filename: str
     file_path: str
     status: str = "pending"
+    perceptual_hash: Optional[str] = None
+    cheque_number: Optional[str] = None
+    micr_code: Optional[str] = None
+    account_number: Optional[str] = None
+    payee: Optional[str] = None
+    amount_figures: Optional[float] = None
+    amount_words: Optional[str] = None
+    cheque_date: Optional[str] = None
 
-class ChequeCreate(ChequeBase):
-    pass
+class ChequeCreate(BaseModel):
+    filename: str
+    file_path: str
+    status: str = "pending"
+    perceptual_hash: Optional[str] = None
 
 class Cheque(ChequeBase):
     id: int
     upload_date: datetime
-    
+
     class Config:
         from_attributes = True
 
@@ -22,6 +33,7 @@ class OCRResultBase(BaseModel):
     extracted_text: str
     confidence: float
     bounding_boxes: Optional[str] = None
+    extracted_fields: Optional[str] = None
 
 class OCRResultCreate(OCRResultBase):
     pass
@@ -29,7 +41,7 @@ class OCRResultCreate(OCRResultBase):
 class OCRResult(OCRResultBase):
     id: int
     created_at: datetime
-    
+
     class Config:
         from_attributes = True
 
@@ -39,6 +51,9 @@ class FraudAnalysisBase(BaseModel):
     risk_level: str
     suspicious_regions: Optional[str] = None
     decision: str
+    signature_similarity: Optional[float] = None
+    ela_score: Optional[float] = None
+    forensic_details: Optional[str] = None
 
 class FraudAnalysisCreate(FraudAnalysisBase):
     pass
@@ -46,7 +61,22 @@ class FraudAnalysisCreate(FraudAnalysisBase):
 class FraudAnalysis(FraudAnalysisBase):
     id: int
     created_at: datetime
-    
+
+    class Config:
+        from_attributes = True
+
+class SpecimenSignatureBase(BaseModel):
+    account_number: str
+    account_holder_name: str
+    specimen_file_path: str
+
+class SpecimenSignatureCreate(SpecimenSignatureBase):
+    pass
+
+class SpecimenSignature(SpecimenSignatureBase):
+    id: int
+    created_at: datetime
+
     class Config:
         from_attributes = True
 
@@ -61,6 +91,6 @@ class AuditLogCreate(AuditLogBase):
 class AuditLog(AuditLogBase):
     id: int
     timestamp: datetime
-    
+
     class Config:
         from_attributes = True

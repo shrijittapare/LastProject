@@ -1,20 +1,59 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+
 from .api import cheques, audit
+from .models.database import engine, Base
+from .models.cheque import Cheque, OCRResult, FraudAnalysis, SpecimenSignature, AuditLog
+from .services.ocr_service import OCRService
+from .services.fraud_service import FraudService
+from .utils.storage import StorageService
 
-# Create upload directory
-UPLOAD_DIR = Path("./uploads")
-UPLOAD_DIR.mkdir(exist_ok=True)
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    FastAPI Lifespan Context Manager.
+    Executes startup and shutdown tasks:
+    1. Ensure storage directories exist
+    2. Initialize database schema tables
+    3. Pre-warm OCR and Fraud ML singletons
+    """
+    print("--- Starting Cheque Fraud Detection Server ---")
+    StorageService.ensure_directories()
 
-app = FastAPI(title="Cheque Fraud Detection API", version="1.0.0")
+    # Create tables
+    try:
+        Base.metadata.create_all(bind=engine)
+        print("Database schema verified / created successfully.")
+    except Exception as e:
+        print(f"Database table creation notice: {e}")
+
+    # Pre-warm ML Singletons
+    try:
+        ocr_instance = OCRService()
+        fraud_instance = FraudService()
+        print("ML & Forensics Services pre-warmed and ready.")
+    except Exception as e:
+        print(f"ML Pre-warm notice: {e}")
+
+    yield
+
+    print("--- Shutting down Cheque Fraud Detection Server ---")
+
+app = FastAPI(
+    title="Cheque Fraud Detection API",
+    description="Advanced AI/ML Cheque Fraud Detection, Forensics, MICR & Signature Verification API",
+    version="2.0.0",
+    lifespan=lifespan
+)
 
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -25,16 +64,30 @@ app.include_router(cheques.router)
 app.include_router(audit.router)
 
 # Mount static files for uploaded images
+UPLOAD_DIR = Path("./uploads")
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 @app.get("/")
 async def root():
-    return {"message": "Cheque Fraud Detection API", "version": "1.0.0"}
+    return {
+        "message": "Cheque Fraud Detection API v2.0",
+        "status": "operational",
+        "features": [
+            "PaddleOCR Structured Text Extraction",
+            "Siamese & Multi-Modal Signature Verification",
+            "Amount Words vs Figures NLP Cross-Validation",
+            "MICR CTS-2010 Band Parser & Checksum",
+            "Error Level Analysis (ELA) Digital Forensics",
+            "Duplicate Cheque Detection (Perceptual Hashing)",
+            "Async Background Task Processing"
+        ]
+    }
 
 @app.get("/health")
 async def health_check():
-    return {"status": "healthy"}
+    return {"status": "healthy", "service": "cheque-fraud-api"}
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=5000)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=5000, reload=True)
