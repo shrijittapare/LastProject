@@ -24,12 +24,14 @@ async def lifespan(app: FastAPI):
     print("--- Starting Cheque Fraud Detection Server ---")
     StorageService.ensure_directories()
 
-    # Create tables
+    # Create tables and auto-migrate missing columns
     try:
         Base.metadata.create_all(bind=engine)
-        print("Database schema verified / created successfully.")
+        from ..migrate_db import migrate_database
+        migrate_database()
+        print("Database schema verified, migrated and created successfully.")
     except Exception as e:
-        print(f"Database table creation notice: {e}")
+        print(f"Database table creation/migration notice: {e}")
 
     # Pre-warm ML Singletons
     try:

@@ -51,18 +51,24 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
         # Delete any existing OCR results for this cheque
         db.query(OCRResultModel).filter(OCRResultModel.cheque_id == cheque_id).delete()
 
+        # Combine extracted fields with template & overlay metadata
+        extracted = ocr_result.get("extracted_fields", {})
+        if "template_key" in ocr_result and "template_key" not in extracted:
+            extracted["template_key"] = ocr_result["template_key"]
+        if "overlay_metadata" in ocr_result and "overlay_metadata" not in extracted:
+            extracted["overlay_metadata"] = ocr_result["overlay_metadata"]
+
         # Save OCR Result
         db_ocr = OCRResultModel(
             cheque_id=cheque_id,
             extracted_text=ocr_result["text"],
             confidence=ocr_result["confidence"],
             bounding_boxes=ocr_result.get("bounding_boxes"),
-            extracted_fields=json.dumps(ocr_result.get("extracted_fields", {}))
+            extracted_fields=json.dumps(extracted)
         )
         db.add(db_ocr)
 
         # Extract structured fields
-        extracted = ocr_result.get("extracted_fields", {})
         account_no = extracted.get("account_number")
 
         # Step 2: Check for Reference Specimen Signature
@@ -91,12 +97,14 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
         # Update Cheque entity with extracted metadata
         cheque.perceptual_hash = fraud_result.get("phash")
         micr_data = fraud_result.get("micr_data", {})
-        cheque.cheque_number = micr_data.get("cheque_number")
-        cheque.micr_code = micr_data.get("micr_code")
+        cheque.cheque_number = micr_data.get("cheque_number") or extracted.get("cheque_number")
+        cheque.micr_code = micr_data.get("micr_code") or extracted.get("micr_code")
         cheque.account_number = account_no or micr_data.get("account_number")
         cheque.payee = extracted.get("payee")
         cheque.amount_words = extracted.get("amount_words")
         cheque.cheque_date = extracted.get("date")
+        cheque.bank_name = extracted.get("bank_name") or micr_data.get("bank_name")
+        cheque.ifsc_code = extracted.get("ifsc_code")
 
         amount_parsed = fraud_result.get("amount_data", {}).get("amount_figures_parsed")
         if amount_parsed is not None:
@@ -217,6 +225,8 @@ async def get_cheque_details(cheque_id: int, db: Session = Depends(get_db)):
             "amount_figures": cheque.amount_figures,
             "amount_words": cheque.amount_words,
             "cheque_date": cheque.cheque_date,
+            "bank_name": cheque.bank_name,
+            "ifsc_code": cheque.ifsc_code,
             "upload_date": cheque.upload_date.isoformat() if cheque.upload_date else None
         },
         "ocr_result": {
@@ -269,6 +279,50 @@ async def analyze_cheque(
     run_analysis_pipeline(cheque_id, SessionLocal)
     return await get_cheque_details(cheque_id, db)
 
+@router.post("/{cheque_id}/extract-fields")
+async def extract_fields_debug(cheque_id: int, db: Session = Depends(get_db)):
+    """
+    Debug Endpoint: Run Dual-Pass OCR and field extraction on an existing cheque
+    without full fraud scoring, returning structured field details and confidences.
+    """
+    cheque = db.query(ChequeModel).filter(ChequeModel.id == cheque_id).first()
+    if not cheque:
+        raise HTTPException(status_code=404, detail="Cheque not found")
+
+    ocr_service = OCRService()
+    ocr_result = ocr_service.process_cheque(cheque.file_path)
+
+    return {
+        "cheque_id": cheque_id,
+        "filename": cheque.filename,
+        "overall_confidence": ocr_result.get("confidence"),
+        "skew_angle": ocr_result.get("skew_angle"),
+        "full_text": ocr_result.get("text"),
+        "extracted_fields": ocr_result.get("extracted_fields"),
+    }
+
+@router.post("/extract-direct")
+async def extract_fields_direct(file: UploadFile = File(...)):
+    """
+    Direct Testing Endpoint: Upload an image file and immediately extract and return
+    structured cheque fields (payee, date, amounts, ac no, micr, bank, signature)
+    without database commitment.
+    """
+    file_path, filename, _ = await StorageService.save_uploaded_file(file)
+    try:
+        ocr_service = OCRService()
+        ocr_result = ocr_service.process_cheque(file_path)
+        return {
+            "filename": filename,
+            "overall_confidence": ocr_result.get("confidence"),
+            "skew_angle": ocr_result.get("skew_angle"),
+            "full_text": ocr_result.get("text"),
+            "extracted_fields": ocr_result.get("extracted_fields")
+        }
+    finally:
+        # Clean up temporary test file if desired
+        pass
+
 # Specimen Signatures Management
 @router.post("/specimens", response_model=SpecimenSchema)
 async def upload_specimen_signature(
@@ -297,3 +351,70 @@ async def get_specimen_signatures(account_number: str, db: Session = Depends(get
     """Retrieve specimen signatures on file for an account number"""
     specimens = db.query(SpecimenModel).filter(SpecimenModel.account_number == account_number.strip()).all()
     return specimens
+
+@router.post("/{cheque_id}/review-decision")
+async def submit_review_decision(
+    cheque_id: int,
+    payload: Dict[str, Any],
+    db: Session = Depends(get_db)
+):
+    """
+    Submit manual auditor / teller decision and optional corrected fields.
+    Decision values: 'approve', 'flag', 'reject'
+    """
+    cheque = db.query(ChequeModel).filter(ChequeModel.id == cheque_id).first()
+    if not cheque:
+        raise HTTPException(status_code=404, detail="Cheque not found")
+
+    decision = payload.get("decision")
+    if decision not in ["approve", "flag", "reject"]:
+        raise HTTPException(status_code=400, detail="Decision must be 'approve', 'flag', or 'reject'")
+
+    reason = payload.get("reason", "Manual reviewer assessment")
+    reviewer_id = payload.get("reviewer_id", "auditor_ops")
+    corrected_fields = payload.get("corrected_fields", {})
+
+    # Apply manual field corrections if provided
+    corrections_applied = []
+    if "payee" in corrected_fields and corrected_fields["payee"] != cheque.payee:
+        corrections_applied.append(f"payee: '{cheque.payee}' -> '{corrected_fields['payee']}'")
+        cheque.payee = corrected_fields["payee"]
+
+    if "amount_figures" in corrected_fields:
+        try:
+            new_amount = float(corrected_fields["amount_figures"])
+            if new_amount != cheque.amount_figures:
+                corrections_applied.append(f"amount: '{cheque.amount_figures}' -> '{new_amount}'")
+                cheque.amount_figures = new_amount
+        except (ValueError, TypeError):
+            pass
+
+    if "amount_words" in corrected_fields and corrected_fields["amount_words"] != cheque.amount_words:
+        corrections_applied.append(f"amount_words: '{cheque.amount_words}' -> '{corrected_fields['amount_words']}'")
+        cheque.amount_words = corrected_fields["amount_words"]
+
+    if "cheque_date" in corrected_fields and corrected_fields["cheque_date"] != cheque.cheque_date:
+        corrections_applied.append(f"date: '{cheque.cheque_date}' -> '{corrected_fields['cheque_date']}'")
+        cheque.cheque_date = corrected_fields["cheque_date"]
+
+    if "account_number" in corrected_fields and corrected_fields["account_number"] != cheque.account_number:
+        corrections_applied.append(f"account_number: '{cheque.account_number}' -> '{corrected_fields['account_number']}'")
+        cheque.account_number = corrected_fields["account_number"]
+
+    # Update FraudAnalysis decision
+    fraud_analysis = db.query(FraudAnalysisModel).filter(FraudAnalysisModel.cheque_id == cheque_id).first()
+    if fraud_analysis:
+        fraud_analysis.decision = decision
+
+    # Record Audit Log
+    diff_msg = f" Corrections: {', '.join(corrections_applied)}" if corrections_applied else ""
+    audit_log = AuditLogModel(
+        action="manual_review_decision",
+        user_id=reviewer_id,
+        details=f"Reviewer override decision: {decision.upper()} for Cheque #{cheque_id}. Reason: {reason}.{diff_msg}"
+    )
+    db.add(audit_log)
+    db.commit()
+
+    return await get_cheque_details(cheque_id, db)
+

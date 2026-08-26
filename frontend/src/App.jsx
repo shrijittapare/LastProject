@@ -218,6 +218,11 @@ function App() {
                     cheque={selectedCheque}
                     ocrResult={chequeDetails?.ocr_result}
                     fraudAnalysis={chequeDetails?.fraud_analysis}
+                    onUpdate={() => {
+                      handleSelectCheque(selectedCheque.id);
+                      loadCheques();
+                      loadAuditLogs();
+                    }}
                   />
                 ) : (
                   <div className="bg-white rounded-lg shadow-md p-12 text-center text-gray-500">

@@ -38,11 +38,15 @@ class SignatureService:
             if ymax > ymin and xmax > xmin:
                 return image[ymin:ymax, xmin:xmax]
 
-        # Default heuristic: Bottom-right quadrant (y: 60%-85%, x: 60%-95%)
+        # If image is already a signature crop (small dimensions < 250px height or < 500px width), return directly
+        if height < 250 and width < 500:
+            return image
+
+        # Default heuristic for full cheque image: Bottom-right quadrant (y: 58%-85%, x: 58%-95%)
         # Leaves the bottom 15% for MICR band
-        ymin = int(height * 0.60)
+        ymin = int(height * 0.58)
         ymax = int(height * 0.85)
-        xmin = int(width * 0.60)
+        xmin = int(width * 0.58)
         xmax = int(width * 0.95)
 
         return image[ymin:ymax, xmin:xmax]

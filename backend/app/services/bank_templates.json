@@ -1,0 +1,143 @@
+{
+  "_meta": {
+    "version": "1.0",
+    "description": "CTS-2010 cheque field ROI templates. All coordinates are normalized fractions [0.0, 1.0] of image dimensions: {y1, y2, x1, x2}. Based on visual analysis of SBI, Axis Bank, Citibank, IOB, Union Bank, HDFC, ICICI sample cheques.",
+    "fields": ["date", "payee", "amount_words", "amount_figures", "account_number", "micr", "signature", "bank_header"]
+  },
+  "sbi": {
+    "bank_names": ["State Bank of India", "SBI", "State Bank"],
+    "ifsc_prefix": "SBIN",
+    "micr_bank_code": "002",
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.22, "x1": 0.00, "x2": 0.58 },
+      "date":           { "y1": 0.03, "y2": 0.22, "x1": 0.56, "x2": 0.99 },
+      "payee":          { "y1": 0.22, "y2": 0.38, "x1": 0.08, "x2": 0.72 },
+      "amount_words":   { "y1": 0.32, "y2": 0.52, "x1": 0.08, "x2": 0.72 },
+      "amount_figures": { "y1": 0.33, "y2": 0.58, "x1": 0.62, "x2": 0.98 },
+      "account_number": { "y1": 0.50, "y2": 0.70, "x1": 0.05, "x2": 0.55 },
+      "signature":      { "y1": 0.55, "y2": 0.82, "x1": 0.58, "x2": 0.96 },
+      "micr":           { "y1": 0.80, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "State Bank of India",
+    "color": "#1a3c8f"
+  },
+  "axis": {
+    "bank_names": ["Axis Bank", "Axis Bank Ltd", "AXIS BANK"],
+    "ifsc_prefix": "UTIB",
+    "micr_bank_code": "211",
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.20, "x1": 0.00, "x2": 0.55 },
+      "date":           { "y1": 0.03, "y2": 0.18, "x1": 0.60, "x2": 0.98 },
+      "payee":          { "y1": 0.18, "y2": 0.32, "x1": 0.08, "x2": 0.72 },
+      "amount_words":   { "y1": 0.28, "y2": 0.46, "x1": 0.08, "x2": 0.68 },
+      "amount_figures": { "y1": 0.30, "y2": 0.55, "x1": 0.62, "x2": 0.98 },
+      "account_number": { "y1": 0.48, "y2": 0.68, "x1": 0.05, "x2": 0.55 },
+      "signature":      { "y1": 0.52, "y2": 0.80, "x1": 0.60, "x2": 0.97 },
+      "micr":           { "y1": 0.78, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "Axis Bank",
+    "color": "#b22222"
+  },
+  "citibank": {
+    "bank_names": ["Citibank", "Citi Bank", "CITIBANK"],
+    "ifsc_prefix": "CITI",
+    "micr_bank_code": null,
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.18, "x1": 0.00, "x2": 0.42 },
+      "date":           { "y1": 0.03, "y2": 0.17, "x1": 0.58, "x2": 0.99 },
+      "payee":          { "y1": 0.14, "y2": 0.30, "x1": 0.05, "x2": 0.72 },
+      "amount_words":   { "y1": 0.24, "y2": 0.45, "x1": 0.05, "x2": 0.72 },
+      "amount_figures": { "y1": 0.34, "y2": 0.58, "x1": 0.62, "x2": 0.99 },
+      "account_number": { "y1": 0.48, "y2": 0.68, "x1": 0.05, "x2": 0.48 },
+      "signature":      { "y1": 0.52, "y2": 0.80, "x1": 0.60, "x2": 0.97 },
+      "micr":           { "y1": 0.78, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "Citibank",
+    "color": "#0066cc"
+  },
+  "iob": {
+    "bank_names": ["Indian Overseas Bank", "IOB"],
+    "ifsc_prefix": "IOBA",
+    "micr_bank_code": "016",
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.22, "x1": 0.00, "x2": 0.55 },
+      "date":           { "y1": 0.03, "y2": 0.20, "x1": 0.60, "x2": 0.99 },
+      "payee":          { "y1": 0.18, "y2": 0.34, "x1": 0.08, "x2": 0.72 },
+      "amount_words":   { "y1": 0.30, "y2": 0.50, "x1": 0.08, "x2": 0.70 },
+      "amount_figures": { "y1": 0.32, "y2": 0.56, "x1": 0.64, "x2": 0.98 },
+      "account_number": { "y1": 0.50, "y2": 0.70, "x1": 0.05, "x2": 0.52 },
+      "signature":      { "y1": 0.55, "y2": 0.82, "x1": 0.60, "x2": 0.97 },
+      "micr":           { "y1": 0.80, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "Indian Overseas Bank",
+    "color": "#005a32"
+  },
+  "union_bank": {
+    "bank_names": ["Union Bank of India", "Union Bank"],
+    "ifsc_prefix": "UBIN",
+    "micr_bank_code": "026",
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.20, "x1": 0.00, "x2": 0.55 },
+      "date":           { "y1": 0.03, "y2": 0.18, "x1": 0.60, "x2": 0.99 },
+      "payee":          { "y1": 0.18, "y2": 0.34, "x1": 0.08, "x2": 0.72 },
+      "amount_words":   { "y1": 0.30, "y2": 0.50, "x1": 0.08, "x2": 0.72 },
+      "amount_figures": { "y1": 0.32, "y2": 0.56, "x1": 0.62, "x2": 0.98 },
+      "account_number": { "y1": 0.52, "y2": 0.72, "x1": 0.05, "x2": 0.52 },
+      "signature":      { "y1": 0.55, "y2": 0.82, "x1": 0.60, "x2": 0.97 },
+      "micr":           { "y1": 0.80, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "Union Bank of India",
+    "color": "#8b0000"
+  },
+  "hdfc": {
+    "bank_names": ["HDFC Bank", "HDFC"],
+    "ifsc_prefix": "HDFC",
+    "micr_bank_code": "240",
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.20, "x1": 0.00, "x2": 0.55 },
+      "date":           { "y1": 0.03, "y2": 0.19, "x1": 0.60, "x2": 0.99 },
+      "payee":          { "y1": 0.18, "y2": 0.34, "x1": 0.08, "x2": 0.72 },
+      "amount_words":   { "y1": 0.30, "y2": 0.48, "x1": 0.08, "x2": 0.70 },
+      "amount_figures": { "y1": 0.32, "y2": 0.55, "x1": 0.63, "x2": 0.98 },
+      "account_number": { "y1": 0.50, "y2": 0.70, "x1": 0.05, "x2": 0.55 },
+      "signature":      { "y1": 0.55, "y2": 0.82, "x1": 0.60, "x2": 0.97 },
+      "micr":           { "y1": 0.80, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "HDFC Bank",
+    "color": "#004c97"
+  },
+  "icici": {
+    "bank_names": ["ICICI Bank", "ICICI"],
+    "ifsc_prefix": "ICIC",
+    "micr_bank_code": "229",
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.20, "x1": 0.00, "x2": 0.55 },
+      "date":           { "y1": 0.03, "y2": 0.19, "x1": 0.60, "x2": 0.99 },
+      "payee":          { "y1": 0.18, "y2": 0.34, "x1": 0.08, "x2": 0.72 },
+      "amount_words":   { "y1": 0.30, "y2": 0.48, "x1": 0.08, "x2": 0.70 },
+      "amount_figures": { "y1": 0.32, "y2": 0.56, "x1": 0.63, "x2": 0.98 },
+      "account_number": { "y1": 0.50, "y2": 0.70, "x1": 0.05, "x2": 0.55 },
+      "signature":      { "y1": 0.55, "y2": 0.82, "x1": 0.60, "x2": 0.97 },
+      "micr":           { "y1": 0.80, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "ICICI Bank",
+    "color": "#f58220"
+  },
+  "_fallback": {
+    "bank_names": [],
+    "ifsc_prefix": null,
+    "micr_bank_code": null,
+    "zones": {
+      "bank_header":    { "y1": 0.00, "y2": 0.22, "x1": 0.00, "x2": 0.58 },
+      "date":           { "y1": 0.00, "y2": 0.28, "x1": 0.55, "x2": 1.00 },
+      "payee":          { "y1": 0.18, "y2": 0.45, "x1": 0.12, "x2": 0.72 },
+      "amount_words":   { "y1": 0.30, "y2": 0.65, "x1": 0.10, "x2": 0.75 },
+      "amount_figures": { "y1": 0.20, "y2": 0.65, "x1": 0.65, "x2": 1.00 },
+      "account_number": { "y1": 0.45, "y2": 0.82, "x1": 0.00, "x2": 0.62 },
+      "signature":      { "y1": 0.58, "y2": 0.85, "x1": 0.58, "x2": 0.95 },
+      "micr":           { "y1": 0.78, "y2": 1.00, "x1": 0.00, "x2": 1.00 }
+    },
+    "label": "Generic Cheque",
+    "color": "#6b7280"
+  }
+}

@@ -27,37 +27,51 @@ def test_amount_validator():
     print(f"Input Words: '{text_western}' -> Parsed: {val2}")
     assert val2 == 1200000.0, f"Expected 1200000.0, got {val2}"
 
-    # Test 3: Consistency Match
+    # Test 3: Fuzzy OCR Typos Handling (thousend, hunderd, lacs)
+    text_typos = "Rupees Three Lacs Fifty Thousend Two Hunderd Only"
+    val3 = AmountValidator.words_to_number(text_typos)
+    print(f"Input with Typos: '{text_typos}' -> Parsed: {val3}")
+    assert val3 == 350200.0, f"Expected 350200.0, got {val3}"
+
+    # Test 4: Concatenated Words Handling (fiftythousand)
+    text_concat = "Rupees FiftyThousand and Fifty Paise"
+    val4 = AmountValidator.words_to_number(text_concat)
+    print(f"Input with Concat & Paise: '{text_concat}' -> Parsed: {val4}")
+    assert val4 == 50000.50, f"Expected 50000.50, got {val4}"
+
+    # Test 5: Consistency Match
     res_match = AmountValidator.validate_amount_consistency("5,20,550.00", text_indian)
     print(f"Match Check: is_matched={res_match['is_matched']}, status={res_match['status']}")
     assert res_match["is_matched"] is True
 
-    # Test 4: Mismatch Fraud Case
+    # Test 6: Mismatch Fraud Case
     res_mismatch = AmountValidator.validate_amount_consistency("52,00,000.00", text_indian)
     print(f"Mismatch Check: is_matched={res_mismatch['is_matched']}, penalty={res_mismatch['fraud_penalty']}")
     assert res_mismatch["is_matched"] is False
     assert res_mismatch["fraud_penalty"] >= 30.0
 
-    print("✓ AmountValidator tests passed successfully!")
+    print("[OK] AmountValidator tests passed successfully!")
 
 def test_micr_service():
-    print("\n--- 2. Testing MICRService (CTS-2010 Parsing) ---")
+    print("\n--- 2. Testing MICRService (CTS-2010 Parsing & Resolution) ---")
     micr_service = MICRService()
 
     # Test standard CTS-2010 MICR band line
     sample_micr = "c000123c 400024012: 0123456789c 10"
     res = micr_service.parse_micr_from_text(sample_micr)
     print(f"Raw MICR: '{sample_micr}'")
-    print(f"Parsed: ChequeNo={res['cheque_number']}, MICR={res['micr_code']}, City={res['city_code']}, Bank={res['bank_code']}, Txn={res['transaction_code']}")
+    print(f"Parsed: ChequeNo={res['cheque_number']}, MICR={res['micr_code']}, City={res['city_name']} ({res['city_code']}), Bank={res['bank_name']} ({res['bank_code']}), Txn={res['transaction_code']}")
 
     assert res["is_valid"] is True
     assert res["cheque_number"] == "000123"
     assert res["micr_code"] == "400024012"
     assert res["city_code"] == "400"
+    assert res["city_name"] == "Mumbai"
     assert res["bank_code"] == "024"
+    assert res["bank_name"] == "Punjab National Bank"
     assert res["transaction_code"] == "10"
 
-    print("✓ MICRService tests passed successfully!")
+    print("[OK] MICRService tests passed successfully!")
 
 def test_forensics_service():
     print("\n--- 3. Testing ForensicsService (pHash, Duplicates, ELA, Deskew) ---")
@@ -87,7 +101,7 @@ def test_forensics_service():
     ink_res = ForensicsService.detect_ink_discrepancy(img1)
     print(f"Ink Consistency check: {ink_res}")
 
-    print("✓ ForensicsService tests passed successfully!")
+    print("[OK] ForensicsService tests passed successfully!")
 
 def test_signature_service():
     print("\n--- 4. Testing SignatureService ---")
@@ -117,7 +131,7 @@ def test_signature_service():
     assert mismatch_res["decision"] in ["mismatch", "suspicious"]
     assert mismatch_res["similarity_score"] < match_res["similarity_score"]
 
-    print("✓ SignatureService tests passed successfully!")
+    print("[OK] SignatureService tests passed successfully!")
 
 def test_fraud_service_integration():
     print("\n--- 5. Testing Unified FraudService Integration ---")
@@ -179,7 +193,7 @@ def test_fraud_service_integration():
         assert forged_result["score"] > fraud_result["score"]
         assert any(r["type"] == "amount_discrepancy" for r in eval(forged_result["suspicious_regions"]))
 
-        print("✓ FraudService integration tests passed successfully!")
+        print("[OK] FraudService integration tests passed successfully!")
     finally:
         if os.path.exists(test_img_path):
             os.remove(test_img_path)

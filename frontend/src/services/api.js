@@ -35,6 +35,11 @@ export const chequeAPI = {
     const response = await api.post(`/api/cheques/${id}/analyze`);
     return response.data;
   },
+
+  submitReviewDecision: async (id, payload) => {
+    const response = await api.post(`/api/cheques/${id}/review-decision`, payload);
+    return response.data;
+  },
 };
 
 export const auditAPI = {

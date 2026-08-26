@@ -180,7 +180,7 @@ class FraudService:
             })
 
         # -------------------------------------------------------------
-        # 8. RULE-BASED CHECKS (KEYWORDS, CONFIDENCE, DATES)
+        # 8. RULE-BASED CHECKS (KEYWORDS, CONFIDENCE, DATES, BLANK FIELDS)
         # -------------------------------------------------------------
         # Low OCR confidence
         if confidence < 0.50 and confidence > 0.0:
@@ -202,13 +202,48 @@ class FraudService:
                 })
                 break
 
-        # Missing Payee or Date
-        if not extracted_fields.get("payee"):
-            fraud_score += 10.0
+        # Date Policy Validation (Stale / Post-Dated)
+        date_policy = extracted_fields.get("date_policy")
+        if not date_policy and extracted_fields.get("date"):
+            from .regex_ensemble_service import RegexEnsembleService
+            date_policy = RegexEnsembleService.validate_date_policy(extracted_fields.get("date"))
+
+        if date_policy:
+            if date_policy.get("is_stale"):
+                fraud_score += date_policy.get("fraud_penalty", 25.0)
+                suspicious_regions.append({
+                    "type": "stale_cheque",
+                    "description": date_policy.get("message"),
+                    "severity": "high"
+                })
+            elif date_policy.get("is_future_dated"):
+                fraud_score += date_policy.get("fraud_penalty", 20.0)
+                suspicious_regions.append({
+                    "type": "future_dated_cheque",
+                    "description": date_policy.get("message"),
+                    "severity": "medium"
+                })
+
+        # Missing Payee or Blank High-Risk Fields
+        has_payee = bool(extracted_fields.get("payee"))
+        has_amount = bool(extracted_fields.get("amount_figures") or extracted_fields.get("amount"))
+        has_words = bool(extracted_fields.get("amount_words"))
+
+        if not has_payee and not has_amount and not has_words:
+            # Completely blank cheque (high risk of unauthorized alteration or pre-signed blank leaf)
+            fraud_score += 35.0
+            suspicious_regions.append({
+                "type": "blank_cheque",
+                "description": "BLANK CHEQUE WARNING: Payee, amount in figures, and amount in words are all blank",
+                "severity": "high"
+            })
+        elif not has_payee:
+            # Payee missing while amount is present
+            fraud_score += 20.0
             suspicious_regions.append({
                 "type": "missing_payee",
-                "description": "Payee name could not be identified",
-                "severity": "low"
+                "description": "Payee name is blank on a filled cheque",
+                "severity": "medium"
             })
 
         if not extracted_fields.get("date"):
@@ -244,7 +279,8 @@ class FraudService:
             "erasure_score": erasure_analysis.get("erasure_score", 0.0),
             "amount_validation": amount_validation,
             "micr_validation": micr_validation,
-            "signature_analysis": signature_analysis
+            "signature_analysis": signature_analysis,
+            "date_validation": date_policy or {}
         }
 
         return {

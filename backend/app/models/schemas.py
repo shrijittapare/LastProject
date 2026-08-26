@@ -14,6 +14,8 @@ class ChequeBase(BaseModel):
     amount_figures: Optional[float] = None
     amount_words: Optional[str] = None
     cheque_date: Optional[str] = None
+    bank_name: Optional[str] = None
+    ifsc_code: Optional[str] = None
 
 class ChequeCreate(BaseModel):
     filename: str

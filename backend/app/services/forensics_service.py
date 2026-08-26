@@ -226,15 +226,126 @@ class ForensicsService:
     @classmethod
     def enhance_for_ocr(cls, image: np.ndarray) -> np.ndarray:
         """
-        Apply CLAHE (Contrast Limited Adaptive Histogram Equalization)
-        and subtle denoising for maximum OCR character clarity.
+        Color-preserving enhancement using CLAHE on the L-channel of LAB color space.
+        Keeps RGB intact so PaddleOCR can leverage color context for distinguishing
+        handwritten vs printed text, ink colors, and background patterns.
+        Falls back to grayscale CLAHE if input is already grayscale.
+        """
+        if len(image.shape) == 2:
+            # Already grayscale — apply CLAHE directly
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            return clahe.apply(image)
+
+        # Convert BGR → LAB, apply CLAHE to L-channel only, convert back
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+        l_channel, a_channel, b_channel = cv2.split(lab)
+
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        l_enhanced = clahe.apply(l_channel)
+
+        lab_enhanced = cv2.merge([l_enhanced, a_channel, b_channel])
+        enhanced = cv2.cvtColor(lab_enhanced, cv2.COLOR_LAB2BGR)
+
+        # Light denoising to reduce scanner grain without blurring text
+        enhanced = cv2.fastNlMeansDenoisingColored(enhanced, None, 6, 6, 7, 21)
+        return enhanced
+
+    @classmethod
+    def enhance_for_handwritten_ocr(cls, image: np.ndarray) -> np.ndarray:
+        """
+        Aggressive adaptive binarization optimised for handwritten text fields
+        (payee name, amount in words, date digits).
+        Uses Sauvola-style local thresholding which adapts to varying stroke/background
+        contrast — much better than global Otsu for uneven handwriting on cheques.
         """
         if len(image.shape) == 3:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         else:
             gray = image.copy()
 
-        # CLAHE
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        enhanced = clahe.apply(gray)
-        return enhanced
+        # Gaussian blur to reduce noise before thresholding
+        blurred = cv2.GaussianBlur(gray, (3, 3), 0)
+
+        # Sauvola-style adaptive thresholding
+        # Window size should be large enough to cover stroke width variations
+        # k=0.08 is a good default for cheque handwriting (lower = more aggressive)
+        window_size = 25
+        k = 0.08
+
+        # Compute local mean and std using box filter
+        mean = cv2.blur(blurred.astype(np.float64), (window_size, window_size))
+        mean_sq = cv2.blur((blurred.astype(np.float64)) ** 2, (window_size, window_size))
+        std = np.sqrt(np.maximum(mean_sq - mean ** 2, 0))
+
+        # Sauvola threshold: T = mean * (1 + k * (std / R - 1)), where R = 128
+        R = 128.0
+        threshold = mean * (1.0 + k * (std / R - 1.0))
+        binary = np.uint8((blurred > threshold) * 255)
+
+        # Invert so text is white on black (standard for OCR input)
+        binary = cv2.bitwise_not(binary)
+
+        # Morphological close to connect broken strokes
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2, 2))
+        cleaned = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
+
+        # Re-invert to black text on white background (PaddleOCR expects this)
+        cleaned = cv2.bitwise_not(cleaned)
+
+        return cleaned
+
+    @classmethod
+    def remove_shadows(cls, image: np.ndarray) -> np.ndarray:
+        """
+        Remove uneven lighting / scanner shadows using Difference-of-Gaussians (DoG)
+        background estimation and subtraction.
+        Returns a uniformly-lit version of the image.
+        """
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image.copy()
+
+        # Large-kernel Gaussian estimates the background illumination
+        bg = cv2.GaussianBlur(gray, (51, 51), 0)
+
+        # Subtract background and normalise to full 0-255 range
+        # fg = gray - bg shifts text to near-zero; we invert for white background
+        diff = cv2.subtract(bg, gray)  # bright text regions become high values
+
+        # Normalise contrast
+        normalized = cv2.normalize(diff, None, 0, 255, cv2.NORM_MINMAX)
+
+        # Invert so text is dark on white (standard cheque appearance)
+        result = cv2.bitwise_not(normalized)
+
+        return result
+
+    @classmethod
+    def enhance_for_micr_ocr(cls, image: np.ndarray) -> np.ndarray:
+        """
+        Specialised preprocessing for MICR E-13B band at the bottom of cheques.
+        Uses high-contrast inversion and morphological cleanup tuned for
+        the distinctive MICR font with its thick strokes and magnetic ink.
+        """
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image.copy()
+
+        # Remove shadows first
+        bg = cv2.GaussianBlur(gray, (31, 31), 0)
+        diff = cv2.subtract(bg, gray)
+        normalized = cv2.normalize(diff, None, 0, 255, cv2.NORM_MINMAX)
+
+        # Otsu binarization works well for MICR since it's high-contrast print
+        _, binary = cv2.threshold(normalized, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        # Morphological open to remove thin noise lines
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+        cleaned = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+
+        # Invert so MICR text is dark on white
+        result = cv2.bitwise_not(cleaned)
+
+        return result

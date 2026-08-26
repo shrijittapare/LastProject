@@ -5,17 +5,34 @@ import json
 import re
 import threading
 from pathlib import Path
-from typing import Dict, Optional, Tuple, List
+from typing import Dict, Optional, Tuple, List, Any
 from .forensics_service import ForensicsService
+from .amount_validator import AmountValidator
+from .micr_service import MICRService
+from .template_anchor_service import TemplateAnchorService
+from .regex_ensemble_service import RegexEnsembleService
 
 class OCRService:
     """
-    Singleton OCR Service using PaddleOCR with advanced cheque preprocessing,
-    deskewing, structured field extraction (Amount in Words & Figures, Payee, Date, Account, MICR).
+    Singleton OCR Service using PaddleOCR with Dual-Pass Targeted Architecture,
+    Adaptive Color-Preserving Preprocessing, Spatial Layout Analysis (CTS-2010),
+    Per-Field Confidence Scoring, Fuzzy Amount Word Parsing, Bank/IFSC Extraction,
+    and Signature ROI Detection.
     """
 
     _instance = None
     _lock = threading.Lock()
+
+    # Dictionary of major Indian banks for bank header identification
+    INDIAN_BANKS = [
+        "State Bank of India", "SBI", "HDFC Bank", "HDFC", "ICICI Bank", "ICICI",
+        "Punjab National Bank", "PNB", "Axis Bank", "Bank of Baroda", "BOB",
+        "Canara Bank", "Union Bank of India", "Union Bank", "Indian Bank",
+        "Central Bank of India", "Bank of India", "Indian Overseas Bank", "IOB",
+        "UCO Bank", "Punjab & Sind Bank", "Kotak Mahindra Bank", "Kotak Bank",
+        "IndusInd Bank", "Yes Bank", "Federal Bank", "IDBI Bank", "South Indian Bank",
+        "RBL Bank", "Bandhan Bank", "Standard Chartered", "Citibank", "HSBC"
+    ]
 
     def __new__(cls, *args, **kwargs):
         with cls._lock:
@@ -28,7 +45,7 @@ class OCRService:
         if getattr(self, '_initialized', False):
             return
 
-        print("Initializing PaddleOCR and PPStructure engine...")
+        print("Initializing PaddleOCR engine (Singleton)...")
         # Use English model for cheques
         self.ocr = PaddleOCR(
             use_angle_cls=True,
@@ -38,22 +55,22 @@ class OCRService:
         )
 
         try:
-            # Initialize PPStructure for layout analysis
             self.structure = PPStructure(
                 show_log=False,
                 lang='en',
                 use_gpu=False
             )
         except Exception as e:
-            print(f"PPStructure optional layout initialization skipped: {e}")
             self.structure = None
 
+        self.micr_service = MICRService()
+        self.template_anchor = TemplateAnchorService()
         self._initialized = True
-        print("OCRService initialized successfully as Singleton.")
+        print("OCRService initialized successfully.")
 
     def preprocess_image(self, image_path: str) -> Tuple[np.ndarray, float]:
         """
-        Preprocess cheque image: Deskewing, shadow removal, and contrast enhancement.
+        Preprocess cheque image: Deskewing and color-preserving enhancement.
         """
         img = cv2.imread(image_path)
         if img is None:
@@ -61,68 +78,121 @@ class OCRService:
 
         # Deskew image
         deskewed_img, skew_angle = ForensicsService.deskew_image(img)
-        # Enhance for OCR
+        # Color-preserving enhancement
         enhanced = ForensicsService.enhance_for_ocr(deskewed_img)
 
         return enhanced, skew_angle
 
     def process_cheque(self, image_path: str) -> Dict:
         """
-        Process cheque image with PaddleOCR and extract structured fields.
+        Execute Dual-Pass OCR on cheque image and extract high-precision structured fields.
         """
         try:
-            # Load raw image and preprocessed image
             raw_img = cv2.imread(image_path)
             if raw_img is None:
                 raise ValueError(f"Cannot read image at: {image_path}")
 
             processed_img, skew_angle = self.preprocess_image(image_path)
 
-            # Run OCR
+            # =========================================================
+            # PASS 1: Full-Image OCR
+            # =========================================================
             result = self.ocr.ocr(processed_img, cls=True)
 
-            if not result or not result[0]:
-                return {
-                    "text": "",
-                    "confidence": 0.0,
-                    "bounding_boxes": "[]",
-                    "extracted_fields": {},
-                    "skew_angle": skew_angle
-                }
-
-            # Extract text lines and detailed bounding boxes
             text_parts = []
             bounding_boxes = []
             total_confidence = 0
             count = 0
 
-            for line in result[0]:
-                box = line[0]
-                text_info = line[1]
-                text = text_info[0]
-                confidence = float(text_info[1])
+            if result and result[0]:
+                for line in result[0]:
+                    box = line[0]
+                    text_info = line[1]
+                    t_text = text_info[0]
+                    t_conf = float(text_info[1])
 
-                text_parts.append(text)
-                bounding_boxes.append({
-                    "text": text,
-                    "box": box,
-                    "confidence": round(confidence, 4)
-                })
-                total_confidence += confidence
-                count += 1
+                    text_parts.append(t_text)
+                    bounding_boxes.append({
+                        "text": t_text,
+                        "box": box,
+                        "confidence": round(t_conf, 4)
+                    })
+                    total_confidence += t_conf
+                    count += 1
 
             full_text = " ".join(text_parts)
             avg_confidence = total_confidence / count if count > 0 else 0.0
 
-            # Extract structured fields using spatial ROI layout analysis
-            extracted_fields = self.extract_structured_fields(full_text, bounding_boxes, raw_img.shape, raw_img=processed_img)
+            # =========================================================
+            # PASS 1.5: Identify bank template for Spatial Template Anchoring
+            # =========================================================
+            # Quick bank-name scan from pass-1 text before full field extraction
+            _quick_bank = None
+            _quick_ifsc = None
+            _ifsc_m = re.search(r'([A-Z]{4}[0ODo][A-Z0-9]{6})', full_text.upper())
+            if _ifsc_m:
+                _quick_ifsc = _ifsc_m.group(1)[:4] + '0' + _ifsc_m.group(1)[5:]
+            for b_name in self.INDIAN_BANKS:
+                if b_name.lower() in full_text.lower():
+                    _quick_bank = b_name
+                    break
+            template_key = self.template_anchor.identify_template_key(
+                bank_name=_quick_bank,
+                ifsc_code=_quick_ifsc,
+            )
+
+            # =========================================================
+            # PASS 2 & Structured Field Extraction (Spatial & Crop Fallbacks)
+            # =========================================================
+            extracted_fields = self.extract_structured_fields(
+                full_text=full_text,
+                bounding_boxes=bounding_boxes,
+                img_shape=raw_img.shape,
+                raw_img=raw_img,
+                processed_img=processed_img,
+                template_key=template_key,
+            )
+
+            # =========================================================
+            # PASS 3: Regex Ensemble Normalization (Layer 3)
+            # =========================================================
+            # Re-normalize date via ensemble if pass-2 result exists
+            raw_date_text = (
+                extracted_fields.get("field_details", {})
+                .get("date", {}).get("raw_text", "")
+            )
+            ensemble_date = RegexEnsembleService.normalize_date(
+                raw_date_text or extracted_fields.get("date", "") or full_text
+            )
+            if ensemble_date and not extracted_fields.get("date"):
+                extracted_fields["date"] = ensemble_date
+                if "field_details" in extracted_fields:
+                    extracted_fields["field_details"]["date"]["value"] = ensemble_date
+                    extracted_fields["field_details"]["date"]["source"] = "ensemble_layer3"
+
+            # Date policy check (stale / future-dated)
+            date_policy = RegexEnsembleService.validate_date_policy(
+                extracted_fields.get("date")
+            )
+            extracted_fields["date_policy"] = date_policy
+
+            # Build overlay metadata for frontend SVG
+            field_confidences = {
+                f: extracted_fields.get("field_details", {}).get(f, {}).get("confidence")
+                for f in self.template_anchor.FIELD_NAMES
+            }
+            overlay_metadata = self.template_anchor.get_overlay_metadata(
+                template_key, field_confidences
+            )
 
             return {
                 "text": full_text,
                 "confidence": round(float(avg_confidence), 4),
                 "bounding_boxes": json.dumps(bounding_boxes),
                 "extracted_fields": extracted_fields,
-                "skew_angle": skew_angle
+                "skew_angle": skew_angle,
+                "template_key": template_key,
+                "overlay_metadata": overlay_metadata,
             }
 
         except Exception as e:
@@ -135,59 +205,82 @@ class OCRService:
                 "skew_angle": 0.0
             }
 
+    def _run_crop_ocr(self, crop: np.ndarray, enhance_type: str = "normal") -> Tuple[str, float, List[Dict]]:
+        """
+        Helper to run OCR on a localized cropped ROI with specified enhancement.
+        """
+        if crop is None or crop.size == 0:
+            return "", 0.0, []
+
+        if enhance_type == "handwritten":
+            proc = ForensicsService.enhance_for_handwritten_ocr(crop)
+        elif enhance_type == "micr":
+            proc = ForensicsService.enhance_for_micr_ocr(crop)
+        elif enhance_type == "contrast":
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if len(crop.shape) == 3 else crop
+            clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4))
+            proc = clahe.apply(gray)
+        else:
+            proc = crop
+
+        res = self.ocr.ocr(proc, cls=False)
+        if not res or not res[0]:
+            # Try raw crop if enhanced failed
+            if enhance_type != "normal":
+                res = self.ocr.ocr(crop, cls=False)
+
+        if not res or not res[0]:
+            return "", 0.0, []
+
+        texts = []
+        confs = []
+        boxes = []
+        for line in res[0]:
+            t = line[1][0]
+            c = float(line[1][1])
+            texts.append(t)
+            confs.append(c)
+            boxes.append({"text": t, "confidence": round(c, 4), "box": line[0]})
+
+        crop_text = " ".join(texts)
+        avg_conf = sum(confs) / len(confs) if confs else 0.0
+        return crop_text, round(avg_conf, 4), boxes
+
     def extract_structured_fields(
         self,
-        text: str,
+        full_text: str,
         bounding_boxes: List[Dict],
         img_shape: Tuple,
-        raw_img: Optional[np.ndarray] = None
+        raw_img: np.ndarray,
+        processed_img: Optional[np.ndarray] = None,
+        template_key: str = "_fallback",
     ) -> Dict:
         """
-        Extract structured fields using Spatial Region of Interest (ROI) classification
-        calibrated to the Indian CTS-2010 cheque layout:
-
-        Standard Indian cheque zones (normalised coordinates):
-        ┌─────────────────────────────────────────────────────────────┐
-        │ Bank Header (top-left, cx<0.52, cy<0.30) │ Date (top-right)│
-        ├──────────────────────┬──────────────────────────────────────┤
-        │ PAY label │  Payee Name (cx 0.15-0.68, cy 0.22-0.42)       │
-        ├──────────────────────┴──────────────────────────────────────┤
-        │ RUPEES label │ Amount in Words (cx 0.13-0.72, cy 0.35-0.60) │  Amount Box (cx>=0.68)
-        ├─────────────────────────────────────────────────────────────┤
-        │ Account No (cx<0.58, cy 0.48-0.80)      │ Signature        │
-        ├─────────────────────────────────────────────────────────────┤
-        │ MICR Band (cy >= 0.80)                                      │
-        └─────────────────────────────────────────────────────────────┘
-
-        - Date:            Top-Right  (cy < 0.25, cx >= 0.58)
-        - Payee Name:      cy 0.22–0.42, cx 0.15–0.68  (excludes bank header left block)
-        - Amount (Words):  cy 0.35–0.62, cx 0.13–0.72
-        - Amount (Figures):cy 0.25–0.62, cx >= 0.68
-        - Account Number:  cy 0.48–0.80, cx < 0.58
-        - MICR Band:       cy >= 0.80
-        - Bank Header:     cy < 0.30, cx < 0.52  (excluded from payee)
+        Dual-Pass Spatial & Targeted Crop Field Extraction calibrated for CTS-2010 cheques.
         """
         h, w = img_shape[:2]
         h = max(h, 1)
         w = max(w, 1)
 
-        # 1. Group detected bounding boxes into geometric cheque zones
+        # -------------------------------------------------------------
+        # 1. Classify Pass 1 bounding boxes into Spatial CTS-2010 Zones
+        # -------------------------------------------------------------
         date_boxes = []
         payee_boxes = []
         amount_words_boxes = []
         amount_figures_boxes = []
         account_boxes = []
+        bank_header_boxes = []
         micr_boxes = []
 
-        # Bank-header noise keywords — these appear in the top-left block
         BANK_HEADER_RE = re.compile(
             r'(?i)^('
             r'state\s+bank|bank\s+of|sbi|hdfc|icici|axis|pnb|canara|union\s+bank|'
-            r'kotak|yes\s+bank|idbi|central\s+bank|indian\s+bank|'
+            r'kotak|yes\s+bank|idbi|central\s+bank|indian\s+bank|bank\s+of\s+india|'
             r'tel[e]?[:.\s]?\d|fax[:.\s]?\d|ph[:.\s]?\d|ifsc|ifs\s+code|'
             r'branch[:.\s]|br[:.\s]|distt?[:.\s]|dist[:.\s]|pin[:.\s]?\d|'
             r'\d{6,}|savings\s+a/?c|current\s+a/?c|prefix|'
-            r'valid\s+upto|payable\s+at|multi.city|non.home'
+            r'valid\s+upto|payable\s+at|multi.city|non.home|cheque\s+no'
             r').*$'
         )
 
@@ -199,282 +292,444 @@ class OCRService:
             else:
                 cx, cy = 0.5, 0.5
 
-            item_with_pos = {**item, "cx": cx, "cy": cy}
+            item_pos = {**item, "cx": cx, "cy": cy}
 
-            # Classify into specific spatial cheque regions
-            # Priority order matters — check most specific first
-            if cy >= 0.80:
-                # MICR band (bottom strip)
-                micr_boxes.append(item_with_pos)
-            elif cy < 0.25 and cx >= 0.58:
-                # Date: top-right corner (date box)
-                date_boxes.append(item_with_pos)
-            elif 0.25 <= cy < 0.62 and cx >= 0.68:
-                # Courtesy amount box: right side box
-                amount_figures_boxes.append(item_with_pos)
-            elif 0.22 <= cy < 0.42 and 0.15 <= cx < 0.68:
-                # Payee name: middle strip, excludes bank header (left) and amount box (right)
-                payee_boxes.append(item_with_pos)
-            elif 0.35 <= cy < 0.62 and 0.13 <= cx < 0.72:
-                # Amount in words: below payee, the RUPEES line
-                amount_words_boxes.append(item_with_pos)
-            elif 0.48 <= cy < 0.80 and cx < 0.58:
-                # Account number: lower section, left-center
-                account_boxes.append(item_with_pos)
+            if cy >= 0.78:
+                micr_boxes.append(item_pos)
+            elif cy < 0.28 and cx >= 0.55:
+                date_boxes.append(item_pos)
+            elif 0.20 <= cy < 0.65 and cx >= 0.65:
+                amount_figures_boxes.append(item_pos)
+            elif cy < 0.28 and cx < 0.58:
+                bank_header_boxes.append(item_pos)
+            elif 0.18 <= cy < 0.45 and 0.12 <= cx < 0.72:
+                payee_boxes.append(item_pos)
+            elif 0.30 <= cy < 0.65 and 0.10 <= cx < 0.75:
+                amount_words_boxes.append(item_pos)
+            elif 0.45 <= cy < 0.82 and cx < 0.62:
+                account_boxes.append(item_pos)
 
-        # Helper to join text sorted top-to-bottom, left-to-right
-        def join_boxes(boxes: List[Dict]) -> str:
+        def join_and_score(boxes: List[Dict]) -> Tuple[str, float]:
+            if not boxes:
+                return "", 0.0
             sorted_b = sorted(boxes, key=lambda b: (round(b.get("cy", 0), 2), b.get("cx", 0)))
-            return " ".join([b.get("text", "") for b in sorted_b]).strip()
+            text = " ".join([b.get("text", "") for b in sorted_b]).strip()
+            confs = [b.get("confidence", 0.0) for b in sorted_b]
+            avg_conf = sum(confs) / len(confs) if confs else 0.0
+            return text, round(avg_conf, 4)
+
+        field_details = {}
 
         # -------------------------------------------------------------
         # A. DATE EXTRACTION (Top Right Region)
         # -------------------------------------------------------------
-        date_raw = join_boxes(date_boxes)
-        date = None
-        date_search_text = f"{date_raw} {text}" if date_raw else text
-        
-        # Clean noise words
-        cleaned_date_str = re.sub(r'(?i)\b(date|dd|mm|yyyy|months|valid|for|upto|d\s*d\s*m\s*m\s*y\s*y\s*y\s*y)\b', '', date_search_text)
-        
-        # Format 1: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
-        m_date = re.search(r'\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b', cleaned_date_str)
-        if m_date:
-            date = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}/{m_date.group(3)}"
-        else:
-            # Format 2: 8 Digits in sequence (DDMMYYYY)
-            m_8 = re.search(r'\b(\d{2})(\d{2})(\d{4})\b', cleaned_date_str)
-            if m_8:
-                date = f"{m_8.group(1)}/{m_8.group(2)}/{m_8.group(3)}"
-            else:
-                # Format 3: 6-7 Digits in sequence (DDMMYY)
-                m_6 = re.search(r'\b(\d{2})(\d{2})(\d{2,3})\b', cleaned_date_str)
-                if m_6:
-                    yr = '20' + m_6.group(3)[:2] if len(m_6.group(3)) <= 3 else m_6.group(3)
-                    date = f"{m_6.group(1)}/{m_6.group(2)}/{yr}"
-                else:
-                    # Format 4: DD Month YYYY
-                    m_mth = re.search(r'\b(\d{1,2})\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{2,4})\b', cleaned_date_str, re.IGNORECASE)
-                    if m_mth:
-                        date = m_mth.group(0).strip()
+        date_raw, date_conf = join_and_score(date_boxes)
+        date_val = None
+        date_source = "pass1_zone"
+
+        def _parse_date_string(s: str) -> Optional[str]:
+            if not s:
+                return None
+            cleaned = re.sub(r'(?i)\b(date|dd|mm|yyyy|months|valid|for|upto|d\s*d\s*m\s*m\s*y\s*y\s*y\s*y)\b', '', s)
+            # Format 1: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
+            m = re.search(r'\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b', cleaned)
+            if m:
+                d, mth, y = int(m.group(1)), int(m.group(2)), m.group(3)
+                if 1 <= d <= 31 and 1 <= mth <= 12:
+                    return f"{d:02d}/{mth:02d}/{y if len(y)==4 else '20'+y}"
+            # Format 2: 8 Digits sequence DDMMYYYY
+            m8 = re.search(r'\b(\d{2})(\d{2})(\d{4})\b', cleaned)
+            if m8:
+                d, mth, y = int(m8.group(1)), int(m8.group(2)), m8.group(3)
+                if 1 <= d <= 31 and 1 <= mth <= 12:
+                    return f"{d:02d}/{mth:02d}/{y}"
+            # Format 3: 6 Digits sequence DDMMYY
+            m6 = re.search(r'\b(\d{2})(\d{2})(\d{2})\b', cleaned)
+            if m6:
+                d, mth, yr = int(m6.group(1)), int(m6.group(2)), m6.group(3)
+                if 1 <= d <= 31 and 1 <= mth <= 12:
+                    return f"{d:02d}/{mth:02d}/20{yr}"
+            # Format 4: DD Month YYYY
+            m_mth = re.search(r'\b(\d{1,2})\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{2,4})\b', cleaned, re.IGNORECASE)
+            if m_mth:
+                return m_mth.group(0).strip()
+            return None
+
+        date_val = _parse_date_string(date_raw)
+
+        # Pass 2: Targeted Date Box Crop — use bank template ROI if available
+        if not date_val and raw_img is not None:
+            try:
+                crop_date = self.template_anchor.crop_field(raw_img, template_key, "date")
+                if crop_date is None:
+                    # fallback to generic top-right zone
+                    crop_date = raw_img[0:int(0.30 * h), int(0.55 * w):w]
+                c_text, c_conf, _ = self._run_crop_ocr(crop_date, enhance_type="handwritten")
+                parsed_c_date = _parse_date_string(c_text)
+                if parsed_c_date:
+                    date_val = parsed_c_date
+                    date_conf = c_conf
+                    date_source = "pass2_template_crop"
+            except Exception:
+                pass
+
+        if not date_val:
+            # Fallback to full text search
+            date_val = _parse_date_string(full_text)
+            date_source = "pass1_fulltext" if date_val else "none"
+
+        field_details["date"] = {
+            "value": date_val,
+            "confidence": date_conf if date_val else 0.0,
+            "source": date_source,
+            "raw_text": date_raw
+        }
 
         # -------------------------------------------------------------
         # B. PAYEE EXTRACTION (Upper Middle Region)
         # -------------------------------------------------------------
-        # Step 1: Filter out label words AND bank-header noise
         PAYEE_LABEL_RE = re.compile(
             r'(?i)^(?:pay\.?le|pay\.?|pay\s+to|a/c\s+payee\s+only|a/c\s+payee|'
-            r'account\s+payee|or\s+bearer|bearer|only|ya\s+dhaarak|ya\s+dharak)$'
+            r'account\s+payee|or\s+bearer|bearer|only|ya\s+dhaarak|ya\s+dharak|'
+            r'केवल|या\s+धारक|धारक\s+को|sum\s+of|the\s+order\s+of)$'
         )
+
+        PAYEE_NOISE_RE = re.compile(
+            r'(?i)\b('
+            r'state\s+bank|bank\s+of|sbi|hdfc|icici|axis|pnb|canara|union\s+bank|'
+            r'kotak|yes\s+bank|idbi|central\s+bank|indian\s+bank|bank\s+of\s+india|'
+            r'branch|rtgs|neft|ifsc|fsc|code|cod|micr|cheque\s+no|non.negotiable|'
+            r'ddmmyyyy|dommyyyy|valid\s+for|months|bearer|or\s+bearer|only|'
+            r'thousand|hundred|lakh|crore|rupees|rupee|rs|only|'
+            r'for\s+director|director|auth\s+sig|authorized|signatory'
+            r')\b'
+        )
+
         filtered_payee_boxes = [
             b for b in payee_boxes
             if not PAYEE_LABEL_RE.match(b.get("text", "").strip())
             and not BANK_HEADER_RE.match(b.get("text", "").strip())
+            and not any(k in b.get("text", "").lower() for k in ['thousand', 'hundred', 'lakh', 'crore', 'rupees'])
         ]
-        payee_raw = join_boxes(filtered_payee_boxes) if filtered_payee_boxes else join_boxes(payee_boxes)
-        payee = None
-        if payee_raw:
-            p_clean = re.sub(r'([a-z])([A-Z])', r'\1 \2', payee_raw)
-            # Remove leading PAY / PAY TO labels
-            p_clean = re.sub(r'(?i)^\s*(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay\.?le|pay\.?|a/c\s+payee\s+only|a/c\s+payee|account\s+payee)\s*', '', p_clean)
-            # Remove trailing noise
-            p_clean = re.sub(r'(?i)\s*(?:or\s+bearer|rupees|rs\.?|₹|sum\s+of|\/\-).*$', '', p_clean)
-            p_clean = re.sub(r'(?i)\b(?:pay\.?le|pay\.?|only)\b', '', p_clean)
-            # Strip out any bank-name tokens that leaked through
-            p_clean = re.sub(
-                r'(?i)\b(state\s+bank|bank\s+of\s+india|sbi|punjab|shikar|gurdaspur|'
-                r'tel\w*|fax\w*|ifsc|ifs\s+code|branch|br\s+tel|distt?|prefix)\b',
-                '', p_clean
+        payee_raw, payee_conf = join_and_score(filtered_payee_boxes if filtered_payee_boxes else payee_boxes)
+        payee_val = None
+        payee_source = "pass1_zone"
+
+        def _clean_payee(p_str: str) -> Optional[str]:
+            if not p_str:
+                return None
+            p = re.sub(r'([a-z])([A-Z])', r'\1 \2', p_str)
+            # Remove leading labels
+            p = re.sub(r'(?i)^\s*(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay\.?le|pay\.?|a/c\s+payee\s+only|a/c\s+payee|account\s+payee|या\s+धारक\s+को|धारक\s+को)\s*', '', p)
+            # Remove trailing suffixes
+            p = re.sub(r'(?i)\s*(?:or\s+bearer|bearer|rupees|rs\.?|₹|sum\s+of|\/\-).*$', '', p)
+            p = re.sub(r'(?i)\b(?:pay\.?le|pay\.?|only|bearer|ya\s+dharak|dhaarak|keval|non-negotiable|dommyyyy|ddmmyyyy|xxxxxsreex)\b', '', p)
+            p = re.sub(r'(?i)\b(state\s+bank|bank\s+of\s+india|sbi|hdfc|icici|punjab|axis|branch|tel\w*|fax\w*|ifsc|ifs\s+code|prefix|rtgs|neft)\b', '', p)
+            p = re.sub(r'[^a-zA-Z0-9\s.,&/\'-]', '', p).strip()
+            p = " ".join(p.split())
+            # Must not be an amount word or stop word
+            num_words = ['thousand', 'hundred', 'lakh', 'crore', 'million', 'rupees', 'rupee', 'only']
+            if any(w in p.lower().split() for w in num_words):
+                return None
+            if len(p) > 2 and p.lower() not in ['pay', 'only', 'bearer', 'to', 'the', 'order']:
+                return p
+            return None
+
+        payee_val = _clean_payee(payee_raw)
+
+        # Contextual Text-Window Extraction: Text between Date/Header and Rupees
+        if not payee_val or len(payee_val) < 4:
+            # Look for sequence right before 'rupees' or 'the sum of'
+            pre_rupees_match = re.search(
+                r'(?i)(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay|a/c\s+payee\s+only|a/c\s+payee|ddmmyyyy|dommyyyy)?\s*([A-Za-z0-9\s.,&/\'-]{3,50})\s+(?:rupees|the\s+sum\s+of|sum\s+of|\/\-)',
+                full_text
             )
-            p_clean = re.sub(r'[^a-zA-Z0-9\s.,&/\'-]', '', p_clean).strip()
-            p_clean = " ".join(p_clean.split())
-            if len(p_clean) > 2 and p_clean.lower() not in ['pay', 'only', 'bearer', 'to']:
-                payee = p_clean
+            if pre_rupees_match:
+                cand = _clean_payee(pre_rupees_match.group(1))
+                if cand and len(cand) >= 3:
+                    payee_val = cand
+                    payee_source = "pass1_context"
 
-        # Crop-OCR fallback: directly OCR the payee strip if ROI approach failed
-        if not payee and raw_img is not None:
+        # Pass 2: Targeted Payee Crop — use bank template ROI if available
+        if (not payee_val or payee_conf < 0.70) and raw_img is not None:
             try:
-                # Payee line is typically cy 0.22-0.42 of cheque height, cx 0.15-0.68
-                ymin_p = int(0.22 * h)
-                ymax_p = int(0.42 * h)
-                xmin_p = int(0.15 * w)
-                xmax_p = int(0.68 * w)
-                crop_pay = raw_img[ymin_p:ymax_p, xmin_p:xmax_p]
-                if crop_pay.size > 0:
-                    crop_res = self.ocr.ocr(crop_pay, cls=False)
-                    if crop_res and crop_res[0]:
-                        crop_texts = [l[1][0] for l in crop_res[0]]
-                        # Pick longest token sequence that looks like a name
-                        for ct in crop_texts:
-                            ct_clean = re.sub(r'(?i)\b(pay\.?|pay\s+to|rupees|only|bearer)\b', '', ct).strip()
-                            ct_clean = re.sub(r'[^a-zA-Z\s\'-]', '', ct_clean).strip()
-                            if len(ct_clean) > 3 and not BANK_HEADER_RE.match(ct_clean):
-                                payee = ct_clean
-                                break
-            except Exception as e:
-                print(f"Payee crop-OCR notice: {e}")
+                crop_payee = self.template_anchor.crop_field(raw_img, template_key, "payee")
+                if crop_payee is None:
+                    crop_payee = raw_img[int(0.18 * h):int(0.40 * h), int(0.12 * w):int(0.70 * w)]
+                c_text, c_conf, _ = self._run_crop_ocr(crop_payee, enhance_type="handwritten")
+                c_payee = _clean_payee(c_text)
+                if c_payee:
+                    payee_val = c_payee
+                    payee_conf = c_conf
+                    payee_source = "pass2_template_crop"
+            except Exception:
+                pass
 
-        # Full-text regex fallback (last resort)
-        if not payee:
-            p_match = re.search(r'(?i)(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay)\s+([a-zA-Z0-9\s.,&/\'-]+?)(?:or\s+bearer|rupees|sum\s+of|\n|\$|₹|rs|\d{2,})', text)
+        if not payee_val:
+            # Full text regex fallback
+            p_match = re.search(r'(?i)(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay)\s+([a-zA-Z0-9\s.,&/\'-]+?)(?:or\s+bearer|rupees|sum\s+of|\n|\$|₹|rs|\d{2,})', full_text)
             if p_match:
-                candidate = p_match.group(1).strip()
-                if len(candidate) > 2 and candidate.lower() not in ['to', 'the', 'order', 'bearer', 'only']:
-                    payee = candidate
+                candidate = _clean_payee(p_match.group(1))
+                if candidate:
+                    payee_val = candidate
+                    payee_source = "pass1_fulltext"
+
+        field_details["payee"] = {
+            "value": payee_val,
+            "confidence": payee_conf if payee_val else 0.0,
+            "source": payee_source,
+            "raw_text": payee_raw
+        }
 
         # -------------------------------------------------------------
         # C. AMOUNT IN WORDS EXTRACTION (Middle Region)
         # -------------------------------------------------------------
-        words_raw = join_boxes(amount_words_boxes)
-        amount_words = None
-        if words_raw:
-            w_clean = re.sub(r'([a-z])([A-Z])', r'\1 \2', words_raw)
-            w_clean = re.sub(r'(?i)^\s*(?:rupees|rupee|the\s+sum\s+of|sum\s+of|pay)\s*', '', w_clean)
-            w_clean = re.sub(r'(?i)\s*(?:only|\/\-|\/=|bearer).*$', '', w_clean)
-            w_clean = re.sub(r'[^a-zA-Z\s]', ' ', w_clean).strip()
-            num_keywords = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
-                            'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen',
-                            'eighteen', 'nineteen', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy',
-                            'eighty', 'ninety', 'hundred', 'thousand', 'lakh', 'lac', 'lakhs', 'crore', 'crores', 'million']
-            if any(k in w_clean.lower().split() for k in num_keywords):
-                amount_words = " ".join(w_clean.split())
+        words_raw, words_conf = join_and_score(amount_words_boxes)
+        amount_words_val = None
+        amount_words_parsed = None
+        words_source = "pass1_zone"
 
-        # Fallback to full-text amount in words pattern
-        if not amount_words:
-            w_match = re.search(r'(?i)(?:rupees|the\s+sum\s+of|sum\s+of)\s+([a-zA-Z\s]+?)(?:only|\/\-|\/=|\d|$)', text)
+        def _clean_amount_words(w_str: str) -> Optional[str]:
+            if not w_str:
+                return None
+            w = re.sub(r'([a-z])([A-Z])', r'\1 \2', w_str)
+            # Remove bank boilerplate clauses
+            w = re.sub(r'(?i)\b(?:valid\s+upto\s+\d*\s*(?:lacs|lakhs)?|at\s+non\s+home\s+branch|non\s+home\s+branch|savings\s+a/?c|current\s+a/?c|payable\s+at\s+par|multi\s*city)\b', '', w)
+            w = re.sub(r'(?i)^\s*(?:rupees|rupee|the\s+sum\s+of|sum\s+of|pay)\s*', '', w)
+            w = re.sub(r'(?i)\s*(?:only|\/\-|\/=|bearer).*$', '', w)
+            w = re.sub(r'[^a-zA-Z\s]', ' ', w).strip()
+            w = " ".join(w.split())
+            if len(w) > 3:
+                # Use AmountValidator to check if it contains parsable number words
+                parsed = AmountValidator.words_to_number(w)
+                if parsed is not None:
+                    return w
+            return None
+
+        amount_words_val = _clean_amount_words(words_raw)
+
+        # Pass 2: Targeted Crop for Amount in Words — use bank template ROI
+        if not amount_words_val and raw_img is not None:
+            try:
+                crop_words = self.template_anchor.crop_field(raw_img, template_key, "amount_words")
+                if crop_words is None:
+                    crop_words = raw_img[int(0.30 * h):int(0.65 * h), int(0.10 * w):int(0.75 * w)]
+                c_text, c_conf, _ = self._run_crop_ocr(crop_words, enhance_type="handwritten")
+                c_words = _clean_amount_words(c_text)
+                if c_words:
+                    amount_words_val = c_words
+                    words_conf = c_conf
+                    words_source = "pass2_template_crop"
+            except Exception:
+                pass
+
+        if not amount_words_val:
+            w_match = re.search(r'(?i)(?:rupees|the\s+sum\s+of|sum\s+of)\s+([a-zA-Z\s]+?)(?:only|\/\-|\/=|\d|$)', full_text)
             if w_match:
-                candidate = w_match.group(1).strip()
-                if any(w in candidate.lower() for w in ['thousand', 'hundred', 'lakh', 'lac', 'crore', 'million', 'twenty', 'thirty', 'fifty', 'one', 'two', 'three']):
-                    amount_words = candidate
+                c_words = _clean_amount_words(w_match.group(1))
+                if c_words:
+                    amount_words_val = c_words
+                    words_source = "pass1_fulltext"
+
+        if amount_words_val:
+            amount_words_parsed = AmountValidator.words_to_number(amount_words_val)
+
+        field_details["amount_words"] = {
+            "value": amount_words_val,
+            "parsed_value": amount_words_parsed,
+            "confidence": words_conf if amount_words_val else 0.0,
+            "source": words_source,
+            "raw_text": words_raw
+        }
 
         # -------------------------------------------------------------
         # D. COURTESY AMOUNT (FIGURES) EXTRACTION (Middle-Right Box)
         # -------------------------------------------------------------
-        figures_raw = join_boxes(amount_figures_boxes)
-        amount_figures = None
+        figures_raw, figures_conf = join_and_score(amount_figures_boxes)
+        amount_figures_val = None
+        figures_source = "pass1_zone"
 
-        def _parse_best_amount(raw_text: str) -> Optional[str]:
-            """
-            Multi-strategy amount parser — handles both comma-formatted Indian
-            amounts (50,25,000) and no-comma OCR output (5025000).
-
-            Strategy order (most specific → most general):
-              1. Comma-formatted Indian number: 50,25,000 or 1,00,000
-              2. Plain digit sequence of ≥4 digits: 5025000
-              3. 3-digit number preceded by currency symbol (e.g. ₹502 edge case)
-            Returns the best candidate or None.
-            """
-            if not raw_text:
+        def _parse_courtesy_figures(raw_s: str) -> Optional[str]:
+            if not raw_s:
                 return None
-
-            # Normalise: remove currency symbols, spaces, trailing /- or /=
-            cleaned = re.sub(r'[₹$€£\s]', '', raw_text)
+            cleaned = re.sub(r'[₹$€£\s]', '', raw_s)
             cleaned = re.sub(r'[/\\=\-]+$', '', cleaned)
-
-            # Strategy 1 — Indian comma-separated format (requires at least one comma)
+            # Strategy 1: Indian comma format
             m1 = re.search(r'(\d{1,3}(?:,\d{2,3})+(?:\.\d{2})?)', cleaned)
             if m1:
                 return m1.group(1)
-
-            # Strategy 2 — Plain digits ≥ 4 (no commas, e.g. OCR dropped separators)
-            m2 = re.search(r'(\d{4,}(?:\.\d{2})?)', cleaned)
+            # Strategy 2: Plain digits >= 3
+            m2 = re.search(r'(\d{3,}(?:\.\d{2})?)', cleaned)
             if m2:
-                val = m2.group(1)
-                # Re-format to Indian comma style for consistency
-                num_part = val.split('.')[0]
-                dec_part = val[len(num_part):]  # includes dot if present
-                # Insert Indian commas: last 3, then pairs
-                if len(num_part) > 3:
-                    last3 = num_part[-3:]
-                    rest = num_part[:-3]
+                v = m2.group(1)
+                num_p = v.split('.')[0]
+                dec_p = v[len(num_p):]
+                if len(num_p) > 3:
+                    last3 = num_p[-3:]
+                    rest = num_p[:-3]
                     groups = [rest[max(0, i - 2):i] for i in range(len(rest), 0, -2)]
                     groups.reverse()
-                    num_formatted = ','.join(groups) + ',' + last3
-                else:
-                    num_formatted = num_part
-                return num_formatted + dec_part
-
-            # Strategy 3 — Any number ≥ 2 digits (last resort, small amounts)
-            m3 = re.search(r'(\d{2,}(?:\.\d{2})?)', cleaned)
-            if m3 and len(m3.group(1)) >= 2:
-                return m3.group(1)
-
+                    return ','.join(groups) + ',' + last3 + dec_p
+                return v
             return None
 
-        # Apply parser to ROI-detected text
-        if figures_raw:
-            amount_figures = _parse_best_amount(figures_raw)
+        amount_figures_val = _parse_courtesy_figures(figures_raw)
 
-        # Fallback to full text amount patterns
-        if not amount_figures:
-            # Try currency-symbol-anchored patterns first (most reliable)
+        # Pass 2: Targeted Courtesy Amount Box Crop — use bank template ROI
+        if not amount_figures_val and raw_img is not None:
+            try:
+                crop_box = self.template_anchor.crop_field(raw_img, template_key, "amount_figures")
+                if crop_box is None:
+                    crop_box = raw_img[int(0.20 * h):int(0.65 * h), int(0.65 * w):w]
+                c_text, c_conf, _ = self._run_crop_ocr(crop_box, enhance_type="contrast")
+                c_fig = _parse_courtesy_figures(c_text)
+                if c_fig:
+                    amount_figures_val = c_fig
+                    figures_conf = c_conf
+                    figures_source = "pass2_template_crop"
+            except Exception:
+                pass
+
+        if not amount_figures_val:
             anchor_patterns = [
                 r'(?:rs\.?|inr|₹|\$)\s*([\d,]+(?:\.\d{2})?)',
                 r'(?:amount|sum\s+of)\s*[:=-]?\s*(?:rs\.?|inr|₹|\$)?\s*([\d,]+(?:\.\d{2})?)',
-                r'\b(\d{1,3}(?:,\d{2,3})+(?:\.\d{2})?)\b',   # comma-formatted
-                r'\b(\d{5,}(?:\.\d{2})?)\b',                   # plain long digits
+                r'\b(\d{1,3}(?:,\d{2,3})+(?:\.\d{2})?)\b',
+                r'\b(\d{4,}(?:\.\d{2})?)\b',
             ]
-            for pattern in anchor_patterns:
-                match = re.search(pattern, text, re.IGNORECASE)
-                if match:
-                    candidate = _parse_best_amount(match.group(1))
-                    if candidate:
-                        amount_figures = candidate
+            for pat in anchor_patterns:
+                m = re.search(pat, full_text, re.IGNORECASE)
+                if m:
+                    cand = _parse_courtesy_figures(m.group(1))
+                    if cand:
+                        amount_figures_val = cand
+                        figures_source = "pass1_fulltext"
                         break
 
-        # Targeted ROI Crop OCR fallback for Amount Box if still missing
-        if not amount_figures and raw_img is not None:
-            try:
-                # Crop Courtesy Amount Box (Middle Right: y: 25-62%, x: 68-98%)
-                ymin_c = int(0.25 * h)
-                ymax_c = int(0.62 * h)
-                xmin_c = int(0.68 * w)
-                xmax_c = int(0.98 * w)
-                crop_box = raw_img[ymin_c:ymax_c, xmin_c:xmax_c]
-                if crop_box.size > 0:
-                    crop_res = self.ocr.ocr(crop_box, cls=False)
-                    if crop_res and crop_res[0]:
-                        crop_text = " ".join([l[1][0] for l in crop_res[0]])
-                        print(f"[AmountCrop] Raw crop OCR text: {crop_text!r}")
-                        amount_figures = _parse_best_amount(crop_text)
-            except Exception as e:
-                print(f"Targeted amount crop notice: {e}")
+        field_details["amount_figures"] = {
+            "value": amount_figures_val,
+            "parsed_value": AmountValidator.parse_courtesy_amount(amount_figures_val),
+            "confidence": figures_conf if amount_figures_val else 0.0,
+            "source": figures_source,
+            "raw_text": figures_raw
+        }
 
         # -------------------------------------------------------------
         # E. ACCOUNT NUMBER EXTRACTION (Lower-Left / Middle)
         # -------------------------------------------------------------
-        account_raw = join_boxes(account_boxes)
-        account_number = None
+        account_raw, account_conf = join_and_score(account_boxes)
+        account_val = None
+        account_source = "pass1_zone"
+
         if account_raw:
             m_acc = re.search(r'\b(\d{9,18})\b', account_raw)
             if m_acc:
-                account_number = m_acc.group(1).strip()
+                account_val = m_acc.group(1).strip()
 
-        # Fallback to full text account number search
-        if not account_number:
-            acc_match = re.search(r'(?i)(?:a/c\s*no\.?|ac\s*no\.?|account\s*no\.?|account\s*number)\s*[:.-]?\s*(\d{9,18})', text)
+        if not account_val:
+            # Full text anchored search
+            acc_match = re.search(r'(?i)(?:a/c\s*no\.?|ac\s*no\.?|account\s*no\.?|account\s*number)\s*[:.-]?\s*(\d{9,18})', full_text)
             if acc_match:
-                account_number = acc_match.group(1).strip()
+                account_val = acc_match.group(1).strip()
+                account_source = "pass1_fulltext"
             else:
-                gen_match = re.search(r'\b(\d{10,18})\b', text)
-                if gen_match:
-                    account_number = gen_match.group(1).strip()
+                # Generic match avoiding bottom MICR band digits
+                gen_matches = re.findall(r'\b(\d{10,18})\b', full_text)
+                if gen_matches:
+                    account_val = gen_matches[0]
+                    account_source = "pass1_generic"
+
+        field_details["account_number"] = {
+            "value": account_val,
+            "confidence": account_conf if account_val else 0.0,
+            "source": account_source,
+            "raw_text": account_raw
+        }
 
         # -------------------------------------------------------------
-        # F. MICR BAND (Bottom 22%)
+        # F. BANK NAME & IFSC CODE (Top Left Region)
         # -------------------------------------------------------------
-        micr_raw = join_boxes(micr_boxes)
-        if not micr_raw:
-            bottom_b = [b for b in bounding_boxes if b.get("box", [[0, 0]])[0][1] > (h * 0.78)]
-            if bottom_b:
-                micr_raw = " ".join([b.get("text", "") for b in bottom_b])
+        header_raw, header_conf = join_and_score(bank_header_boxes)
+        bank_name_val = None
+        ifsc_val = None
 
+        # Extract IFSC (11 alphanumeric characters: 4 letters + '0' + 6 letters/digits)
+        ifsc_match = re.search(r'([A-Z]{4}[0ODo][A-Z0-9]{6})', full_text.upper())
+        if ifsc_match:
+            raw_ifsc = ifsc_match.group(1)
+            # Standardize 5th character to '0'
+            ifsc_val = raw_ifsc[:4] + '0' + raw_ifsc[5:]
+
+        # Match Bank Name
+        combined_header_text = f"{header_raw} {full_text}".lower()
+        for b_name in self.INDIAN_BANKS:
+            if b_name.lower() in combined_header_text:
+                bank_name_val = b_name
+                break
+
+        field_details["bank_name"] = {
+            "value": bank_name_val,
+            "ifsc_code": ifsc_val,
+            "confidence": header_conf if bank_name_val else 0.0,
+            "source": "pass1_zone" if bank_name_val else "none"
+        }
+
+        # -------------------------------------------------------------
+        # G. MICR BAND EXTRACTION (Bottom Strip)
+        # -------------------------------------------------------------
+        micr_raw, micr_conf = join_and_score(micr_boxes)
+        micr_data = self.micr_service.parse_micr_from_text(micr_raw)
+
+        if not micr_data.get("is_valid") and raw_img is not None:
+            # Pass 2: Dedicated MICR Crop OCR
+            crop_micr_data = self.micr_service.extract_micr_from_image(raw_img, self.ocr)
+            if crop_micr_data.get("is_valid"):
+                micr_data = crop_micr_data
+                micr_raw = crop_micr_data.get("raw_micr", micr_raw)
+
+        field_details["micr"] = {
+            **micr_data,
+            "confidence": micr_conf if micr_data.get("is_valid") else 0.0
+        }
+
+        # -------------------------------------------------------------
+        # H. SIGNATURE ROI DETECTION (Bottom-Right Region)
+        # -------------------------------------------------------------
+        sig_ymin, sig_ymax = int(0.58 * h), int(0.85 * h)
+        sig_xmin, sig_xmax = int(0.58 * w), int(0.95 * w)
+        sig_roi = raw_img[sig_ymin:sig_ymax, sig_xmin:sig_xmax]
+
+        if sig_roi.size > 0:
+            gray_sig = cv2.cvtColor(sig_roi, cv2.COLOR_BGR2GRAY)
+            _, sig_thresh = cv2.threshold(gray_sig, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+            sig_density = np.sum(sig_thresh > 0) / (sig_thresh.shape[0] * sig_thresh.shape[1])
+            sig_detected = bool(sig_density > 0.02)
+        else:
+            sig_density = 0.0
+            sig_detected = False
+
+        field_details["signature"] = {
+            "detected": sig_detected,
+            "pixel_density": round(float(sig_density), 4),
+            "bounding_box": [sig_ymin, sig_ymax, sig_xmin, sig_xmax],
+            "confidence": 0.85 if sig_detected else 0.10
+        }
+
+        # -------------------------------------------------------------
+        # Final Consolidated Return (Backward Compatible + Rich Metadata)
+        # -------------------------------------------------------------
         return {
-            "date": date,
-            "amount": amount_figures,
-            "amount_figures": amount_figures,
-            "amount_words": amount_words,
-            "account_number": account_number,
-            "payee": payee,
-            "micr_raw": micr_raw or text
+            "date": date_val,
+            "payee": payee_val,
+            "amount": amount_figures_val,
+            "amount_figures": amount_figures_val,
+            "amount_words": amount_words_val,
+            "account_number": account_val or micr_data.get("account_number"),
+            "cheque_number": micr_data.get("cheque_number"),
+            "micr_code": micr_data.get("micr_code"),
+            "bank_name": bank_name_val or micr_data.get("bank_name"),
+            "ifsc_code": ifsc_val,
+            "micr_raw": micr_raw or full_text,
+            "field_details": field_details,
+            "signature_roi": field_details["signature"]
         }

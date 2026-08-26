@@ -20,6 +20,8 @@ class Cheque(Base):
     amount_figures = Column(Float, nullable=True)
     amount_words = Column(String(500), nullable=True)
     cheque_date = Column(String(50), nullable=True)
+    bank_name = Column(String(255), nullable=True)
+    ifsc_code = Column(String(50), nullable=True)
 
     upload_date = Column(DateTime, default=datetime.utcnow)
 
