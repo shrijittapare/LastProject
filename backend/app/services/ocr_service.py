@@ -1,6 +1,13 @@
 import cv2
 import numpy as np
-from paddleocr import PaddleOCR, PPStructure
+try:
+    from paddleocr import PaddleOCR, PPStructure
+except ImportError:
+    from paddleocr import PaddleOCR
+    try:
+        from paddleocr import PPStructureV3 as PPStructure
+    except ImportError:
+        PPStructure = None
 import json
 import re
 import threading
@@ -55,11 +62,14 @@ class OCRService:
         )
 
         try:
-            self.structure = PPStructure(
-                show_log=False,
-                lang='en',
-                use_gpu=False
-            )
+            if PPStructure is not None:
+                self.structure = PPStructure(
+                    show_log=False,
+                    lang='en',
+                    use_gpu=False
+                )
+            else:
+                self.structure = None
         except Exception as e:
             self.structure = None
 

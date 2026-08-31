@@ -201,6 +201,98 @@ async def get_cheques(
     cheques = query.order_by(ChequeModel.upload_date.desc()).offset(skip).limit(limit).all()
     return cheques
 
+@router.get("/stats")
+async def get_cheque_stats(db: Session = Depends(get_db)):
+    """Get dashboard stats and metrics"""
+    from sqlalchemy import func
+    from datetime import timedelta
+    try:
+        # Total cheques count
+        total_cheques = db.query(ChequeModel).count()
+        
+        # Status counts
+        status_results = db.query(ChequeModel.status, func.count(ChequeModel.id)).group_by(ChequeModel.status).all()
+        status_counts = {status: count for status, count in status_results}
+        for s in ["pending", "processing", "completed", "failed"]:
+            if s not in status_counts:
+                status_counts[s] = 0
+                
+        # Risk level counts
+        risk_results = db.query(FraudAnalysisModel.risk_level, func.count(FraudAnalysisModel.id))\
+            .group_by(FraudAnalysisModel.risk_level).all()
+        risk_counts = {risk: count for risk, count in risk_results}
+        for r in ["low", "medium", "high"]:
+            if r not in risk_counts:
+                risk_counts[r] = 0
+                
+        # Decision counts
+        decision_results = db.query(FraudAnalysisModel.decision, func.count(FraudAnalysisModel.id))\
+            .group_by(FraudAnalysisModel.decision).all()
+        decision_counts = {decision: count for decision, count in decision_results}
+        for d in ["approve", "reject", "flag"]:
+            if d not in decision_counts:
+                decision_counts[d] = 0
+
+        # Total amount processed
+        total_amount = db.query(func.sum(ChequeModel.amount_figures)).filter(ChequeModel.status == "completed").scalar() or 0.0
+        
+        # Total amount flagged
+        flagged_amount = db.query(func.sum(ChequeModel.amount_figures))\
+            .join(FraudAnalysisModel, ChequeModel.id == FraudAnalysisModel.cheque_id)\
+            .filter(
+                ChequeModel.status == "completed",
+                (FraudAnalysisModel.risk_level.in_(["medium", "high"])) | (FraudAnalysisModel.decision.in_(["reject", "flag"]))
+            ).scalar() or 0.0
+
+        # Recent alerts (High Risk / Flagged)
+        recent_alerts_query = db.query(ChequeModel, FraudAnalysisModel)\
+            .join(FraudAnalysisModel, ChequeModel.id == FraudAnalysisModel.cheque_id)\
+            .order_by(FraudAnalysisModel.fraud_score.desc(), ChequeModel.upload_date.desc())\
+            .limit(5).all()
+            
+        recent_alerts = []
+        for cheque, fraud in recent_alerts_query:
+            recent_alerts.append({
+                "id": cheque.id,
+                "filename": cheque.filename,
+                "status": cheque.status,
+                "amount_figures": cheque.amount_figures,
+                "upload_date": cheque.upload_date.isoformat() if cheque.upload_date else None,
+                "fraud_score": fraud.fraud_score,
+                "risk_level": fraud.risk_level,
+                "decision": fraud.decision
+            })
+
+        # Daily upload counts (last 7 days)
+        seven_days_ago = datetime.utcnow() - timedelta(days=7)
+        daily_cheques = db.query(ChequeModel.upload_date).filter(ChequeModel.upload_date >= seven_days_ago).all()
+        
+        daily_counts = {}
+        for i in range(7):
+            day_str = (datetime.utcnow() - timedelta(days=i)).strftime("%Y-%m-%d")
+            daily_counts[day_str] = 0
+            
+        for (upload_date,) in daily_cheques:
+            if upload_date:
+                day_str = upload_date.strftime("%Y-%m-%d")
+                if day_str in daily_counts:
+                    daily_counts[day_str] += 1
+                    
+        daily_stats = [{"date": d, "count": daily_counts[d]} for d in sorted(daily_counts.keys())]
+
+        return {
+            "total_cheques": total_cheques,
+            "status_counts": status_counts,
+            "risk_counts": risk_counts,
+            "decision_counts": decision_counts,
+            "total_amount_processed": total_amount,
+            "total_amount_flagged": flagged_amount,
+            "recent_alerts": recent_alerts,
+            "daily_stats": daily_stats
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch dashboard stats: {str(e)}")
+
 @router.get("/{cheque_id}", response_model=dict)
 async def get_cheque_details(cheque_id: int, db: Session = Depends(get_db)):
     """Get full cheque details including OCR results, fraud analysis, and forensic metrics"""

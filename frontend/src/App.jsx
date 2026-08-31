@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Layout, 
+  LayoutDashboard, 
   Upload, 
   FileText, 
   History, 
@@ -9,6 +9,7 @@ import {
   Play
   // AlertCircle 
 } from 'lucide-react';
+import Dashboard from './components/Dashboard';
 import ChequeUploader from './components/ChequeUploader';
 import ChequeViewer from './components/ChequeViewer';
 import ChequeList from './components/ChequeList';
@@ -16,18 +17,33 @@ import AuditLogViewer from './components/AuditLogViewer';
 import { chequeAPI, auditAPI } from './services/api';
 
 function App() {
-  const [activeTab, setActiveTab] = useState('upload');
+  const [activeTab, setActiveTab] = useState('dashboard');
   const [cheques, setCheques] = useState([]);
   const [selectedCheque, setSelectedCheque] = useState(null);
   const [chequeDetails, setChequeDetails] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
   const [analyzing, setAnalyzing] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [dashboardStats, setDashboardStats] = useState(null);
+  const [loadingStats, setLoadingStats] = useState(false);
 
   useEffect(() => {
+    loadDashboardStats();
     loadCheques();
     loadAuditLogs();
   }, []);
+
+  const loadDashboardStats = async () => {
+    setLoadingStats(true);
+    try {
+      const data = await chequeAPI.getDashboardStats();
+      setDashboardStats(data);
+    } catch (error) {
+      console.error('Failed to load dashboard stats:', error);
+    } finally {
+      setLoadingStats(false);
+    }
+  };
 
   const loadCheques = async () => {
     setLoading(true);
@@ -52,18 +68,25 @@ function App() {
 
   const handleUploadSuccess = (cheque) => {
     loadCheques();
+    loadDashboardStats();
     setSelectedCheque(cheque);
     setActiveTab('view');
   };
 
   const handleSelectCheque = async (id) => {
-    setSelectedCheque(cheques.find((c) => c.id === id));
-    setActiveTab('view');
+    if (id === null) {
+      setActiveTab('upload');
+      setSelectedCheque(null);
+      setChequeDetails(null);
+      return;
+    }
     
+    setActiveTab('view');
     setLoading(true);
     try {
       const details = await chequeAPI.getChequeDetails(id);
       setChequeDetails(details);
+      setSelectedCheque(details.cheque);
     } catch (error) {
       console.error('Failed to load cheque details:', error);
     } finally {
@@ -81,6 +104,7 @@ function App() {
       const details = await chequeAPI.getChequeDetails(selectedCheque.id);
       setChequeDetails(details);
       loadCheques();
+      loadDashboardStats();
       loadAuditLogs();
     } catch (error) {
       console.error('Analysis failed:', error);
@@ -115,6 +139,17 @@ function App() {
             <div className="bg-white rounded-lg shadow-md overflow-hidden">
               {/* Navigation */}
               <nav className="border-b">
+                <button
+                  onClick={() => setActiveTab('dashboard')}
+                  className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
+                    activeTab === 'dashboard'
+                      ? 'bg-blue-50 text-primary border-l-4 border-primary'
+                      : 'text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  <LayoutDashboard className="h-5 w-5" />
+                  <span className="font-medium">Dashboard</span>
+                </button>
                 <button
                   onClick={() => setActiveTab('upload')}
                   className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors ${
@@ -177,6 +212,15 @@ function App() {
 
           {/* Main Content */}
           <main className="flex-1">
+            {activeTab === 'dashboard' && (
+              <Dashboard 
+                stats={dashboardStats} 
+                loading={loadingStats} 
+                onRefresh={loadDashboardStats} 
+                onSelectCheque={handleSelectCheque}
+              />
+            )}
+
             {activeTab === 'upload' && (
               <div className="bg-white rounded-lg shadow-md p-6">
                 <h2 className="text-xl font-semibold text-gray-800 mb-6">
@@ -221,6 +265,7 @@ function App() {
                     onUpdate={() => {
                       handleSelectCheque(selectedCheque.id);
                       loadCheques();
+                      loadDashboardStats();
                       loadAuditLogs();
                     }}
                   />

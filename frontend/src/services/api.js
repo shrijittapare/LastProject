@@ -40,6 +40,11 @@ export const chequeAPI = {
     const response = await api.post(`/api/cheques/${id}/review-decision`, payload);
     return response.data;
   },
+
+  getDashboardStats: async () => {
+    const response = await api.get('/api/cheques/stats');
+    return response.data;
+  },
 };
 
 export const auditAPI = {
