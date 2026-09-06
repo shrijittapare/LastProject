@@ -7,9 +7,12 @@ import {
   ArrowUpRight, 
   RefreshCw, 
   ShieldAlert, 
-  CheckCircle, 
+  CheckCircle2, 
   XCircle,
-  FileText
+  FileText,
+  Activity,
+  Layers,
+  ChevronRight
 } from 'lucide-react';
 
 const Dashboard = ({ stats, loading, onRefresh, onSelectCheque }) => {
@@ -25,16 +28,14 @@ const Dashboard = ({ stats, loading, onRefresh, onSelectCheque }) => {
   if (loading && !stats) {
     return (
       <div className="space-y-6 animate-pulse">
-        {/* Metric Cards Skeleton */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="bg-white rounded-xl p-6 h-28 border border-gray-100 shadow-sm"></div>
+            <div key={i} className="bg-white rounded-xl p-5 h-24 border border-slate-200/80 shadow-xs"></div>
           ))}
         </div>
-        {/* Details Skeleton */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white rounded-xl p-6 h-96 border border-gray-100 shadow-sm"></div>
-          <div className="bg-white rounded-xl p-6 h-96 border border-gray-100 shadow-sm"></div>
+          <div className="lg:col-span-2 bg-white rounded-xl p-6 h-80 border border-slate-200/80 shadow-xs"></div>
+          <div className="bg-white rounded-xl p-6 h-80 border border-slate-200/80 shadow-xs"></div>
         </div>
       </div>
     );
@@ -47,11 +48,9 @@ const Dashboard = ({ stats, loading, onRefresh, onSelectCheque }) => {
     decision_counts = { approve: 0, reject: 0, flag: 0 },
     total_amount_processed = 0,
     total_amount_flagged = 0,
-    recent_alerts = [],
-    daily_stats = []
+    recent_alerts = []
   } = stats || {};
 
-  // Calculations
   const processedPercentage = total_cheques > 0 
     ? Math.round((status_counts.completed / total_cheques) * 100) 
     : 0;
@@ -63,158 +62,171 @@ const Dashboard = ({ stats, loading, onRefresh, onSelectCheque }) => {
 
   return (
     <div className="space-y-6">
-      {/* Header and Welcome */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-blue-500 to-indigo-600 text-white rounded-2xl p-6 shadow-md">
+      {/* Top Banner / Summary */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white border border-slate-200/80 rounded-2xl p-5 shadow-xs">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight">Auditor Operations Dashboard</h2>
-          <p className="text-blue-100 text-sm mt-1">
-            Real-time fraud scoring, OCR analysis metrics, and clearance audit summary.
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/60">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              Live Pipeline Active
+            </span>
+            <span className="text-xs text-slate-400">• CTS-2010 Spatial Engine</span>
+          </div>
+          <h2 className="text-lg font-bold text-slate-900 mt-1">
+            Auditor Clearing & Operations Overview
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Real-time fraud scoring, OCR spatial validation, and digital forensic integrity checks.
           </p>
         </div>
+
         <button
           onClick={onRefresh}
           disabled={loading}
-          className="flex items-center justify-center gap-2 bg-white/20 hover:bg-white/30 text-white border border-white/20 px-4 py-2 rounded-xl backdrop-blur-md transition-colors disabled:opacity-50 self-start sm:self-center"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100/80 border border-slate-200 rounded-xl transition-colors disabled:opacity-50 self-start sm:self-center"
         >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          Refresh Stats
+          <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh Metrics</span>
         </button>
       </div>
 
       {/* Metric Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {/* Total Processed */}
-        <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between">
-          <div className="space-y-2">
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Total Cheques</p>
-            <h3 className="text-3xl font-extrabold text-gray-800">{total_cheques}</h3>
-            <p className="text-xs text-gray-500 flex items-center gap-1">
-              <span className="text-success font-semibold">{processedPercentage}%</span> completed
-            </p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Total Cheques */}
+        <div className="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs hover:border-slate-300 transition-all">
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Scanned</span>
+            <FileText className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="h-12 w-12 rounded-xl bg-blue-50 flex items-center justify-center text-primary">
-            <FileText className="h-6 w-6" />
+          <div className="flex items-baseline justify-between">
+            <h3 className="text-2xl font-bold text-slate-900 tracking-tight">{total_cheques}</h3>
+            <span className="text-[11px] font-medium text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded">
+              {processedPercentage}% cleared
+            </span>
           </div>
+          <p className="text-[11px] text-slate-400 mt-2 font-mono">
+            {status_counts.completed} completed • {status_counts.pending} queued
+          </p>
         </div>
 
         {/* High Risk Alerts */}
-        <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between">
-          <div className="space-y-2">
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wider">High Risk Alerts</p>
-            <h3 className="text-3xl font-extrabold text-danger">{risk_counts.high}</h3>
-            <p className="text-xs text-gray-500">
-              Needs immediate audit verification
-            </p>
+        <div className="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs hover:border-slate-300 transition-all">
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Critical Alerts</span>
+            <AlertTriangle className="w-4 h-4 text-rose-500" />
           </div>
-          <div className="h-12 w-12 rounded-xl bg-red-50 flex items-center justify-center text-danger">
-            <AlertTriangle className="h-6 w-6" />
+          <div className="flex items-baseline justify-between">
+            <h3 className="text-2xl font-bold text-rose-600 tracking-tight">{risk_counts.high}</h3>
+            <span className="text-[11px] font-medium text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded">
+              Requires review
+            </span>
           </div>
+          <p className="text-[11px] text-slate-400 mt-2">
+            Tampering / mismatch triggers
+          </p>
         </div>
 
-        {/* Pending Review */}
-        <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between">
-          <div className="space-y-2">
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Pending Action</p>
-            <h3 className="text-3xl font-extrabold text-warning">
+        {/* Pending Action */}
+        <div className="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs hover:border-slate-300 transition-all">
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Pending Action</span>
+            <Clock className="w-4 h-4 text-amber-500" />
+          </div>
+          <div className="flex items-baseline justify-between">
+            <h3 className="text-2xl font-bold text-slate-900 tracking-tight">
               {status_counts.pending + status_counts.processing + decision_counts.flag}
             </h3>
-            <p className="text-xs text-gray-500">
-              Cheques waiting in queues
-            </p>
+            <span className="text-[11px] font-medium text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded">
+              {decision_counts.flag} flagged
+            </span>
           </div>
-          <div className="h-12 w-12 rounded-xl bg-amber-50 flex items-center justify-center text-warning">
-            <Clock className="h-6 w-6" />
-          </div>
+          <p className="text-[11px] text-slate-400 mt-2">
+            Awaiting manual sign-off
+          </p>
         </div>
 
         {/* Financial Volume */}
-        <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-between">
-          <div className="space-y-2">
-            <p className="text-sm font-semibold text-gray-500 uppercase tracking-wider">Total Value Processed</p>
-            <h3 className="text-2xl font-extrabold text-success truncate max-w-[170px]" title={formatCurrency(total_amount_processed)}>
+        <div className="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs hover:border-slate-300 transition-all">
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Cleared Volume</span>
+            <DollarSign className="w-4 h-4 text-emerald-600" />
+          </div>
+          <div className="flex items-baseline justify-between">
+            <h3 className="text-xl font-bold text-emerald-700 tracking-tight truncate max-w-[140px]" title={formatCurrency(total_amount_processed)}>
               {formatCurrency(total_amount_processed)}
             </h3>
-            <p className="text-xs text-danger font-semibold flex items-center gap-1" title={formatCurrency(total_amount_flagged)}>
-              Flagged: {formatCurrency(total_amount_flagged)}
-            </p>
           </div>
-          <div className="h-12 w-12 rounded-xl bg-emerald-50 flex items-center justify-center text-success">
-            <DollarSign className="h-6 w-6" />
-          </div>
+          <p className="text-[11px] text-slate-400 mt-2 truncate" title={formatCurrency(total_amount_flagged)}>
+            Flagged: <span className="text-rose-600 font-semibold">{formatCurrency(total_amount_flagged)}</span>
+          </p>
         </div>
       </div>
 
       {/* Main Details Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Content - Recent Alerts List */}
-        <div className="lg:col-span-2 bg-white rounded-2xl p-6 border border-gray-200 shadow-sm flex flex-col">
-          <div className="flex items-center justify-between mb-4 pb-2 border-b">
+        {/* Left: Critical Alerts & Recent Cheques */}
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 flex flex-col">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-3">
             <div className="flex items-center gap-2">
-              <ShieldAlert className="h-5 w-5 text-danger" />
-              <h4 className="font-bold text-gray-800">Critical Alerts & Recent Cheques</h4>
+              <ShieldAlert className="w-4 h-4 text-slate-700" />
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                Recent Clearances & Forensic Flagged
+              </h4>
             </div>
-            <span className="text-xs font-semibold bg-red-100 text-red-800 px-2.5 py-0.5 rounded-full">
-              Highest Risk First
+            <span className="text-[11px] font-medium text-slate-500">
+              Sorted by risk
             </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto space-y-4 pr-1 max-h-[400px]">
+          <div className="flex-1 overflow-y-auto space-y-2 max-h-[380px] pr-0.5">
             {recent_alerts.length === 0 ? (
-              <div className="flex flex-col items-center justify-center text-center py-20 text-gray-400">
-                <CheckCircle className="h-12 w-12 text-success mb-3" />
-                <p className="text-lg font-medium">System is clear</p>
-                <p className="text-sm">No cheques have been analyzed or flagged yet</p>
+              <div className="flex flex-col items-center justify-center text-center py-16 text-slate-400">
+                <CheckCircle2 className="w-8 h-8 text-emerald-500 mb-2" />
+                <p className="text-xs font-semibold text-slate-700">Audit queue is clear</p>
+                <p className="text-[11px] text-slate-400">Upload or analyze cheques to generate forensic reports</p>
               </div>
             ) : (
               recent_alerts.map((alert) => (
                 <div 
                   key={alert.id}
-                  className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 rounded-xl border border-gray-100 bg-gray-50 hover:bg-white hover:border-blue-200 hover:shadow-sm transition-all duration-200 gap-3 group"
+                  className="flex items-center justify-between p-3 rounded-xl border border-slate-100 bg-slate-50/50 hover:bg-white hover:border-slate-200 transition-all gap-3 group"
                 >
-                  <div className="flex items-start gap-3 min-w-0">
-                    <div className={`h-10 w-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                      alert.risk_level === 'high' ? 'bg-red-100 text-red-600' :
-                      alert.risk_level === 'medium' ? 'bg-amber-100 text-amber-600' : 'bg-green-100 text-green-600'
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 text-xs font-bold ${
+                      alert.risk_level === 'high' ? 'bg-rose-100 text-rose-700' :
+                      alert.risk_level === 'medium' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
                     }`}>
-                      <FileText className="h-5 w-5" />
+                      {alert.fraud_score}
                     </div>
                     <div className="min-w-0">
-                      <p className="font-semibold text-gray-800 truncate" title={alert.filename}>
+                      <p className="text-xs font-semibold text-slate-800 truncate" title={alert.filename}>
                         {alert.filename}
                       </p>
-                      <div className="flex flex-wrap gap-2 items-center mt-1 text-xs text-gray-500">
-                        <span>{new Date(alert.upload_date).toLocaleDateString()}</span>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-mono">
+                        <span>{new Date(alert.upload_date).toLocaleDateString('en-GB')}</span>
                         <span>•</span>
-                        <span className="font-bold text-gray-700">
-                          {alert.amount_figures ? formatCurrency(alert.amount_figures) : 'Amount Unread'}
+                        <span className="text-slate-600 font-sans font-semibold">
+                          {alert.amount_figures ? formatCurrency(alert.amount_figures) : 'Unread'}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end">
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                        alert.risk_level === 'high' ? 'bg-red-100 text-red-800' :
-                        alert.risk_level === 'medium' ? 'bg-amber-100 text-amber-800' : 'bg-green-100 text-green-800'
-                      }`}>
-                        Score: {alert.fraud_score} ({alert.risk_level})
-                      </span>
-                      <span className={`px-2 py-0.5 rounded text-xs font-semibold uppercase ${
-                        alert.decision === 'approve' ? 'bg-green-100 text-green-800 border border-green-200' :
-                        alert.decision === 'reject' ? 'bg-red-100 text-red-800 border border-red-200' :
-                        'bg-yellow-100 text-yellow-800 border border-yellow-200'
-                      }`}>
-                        {alert.decision}
-                      </span>
-                    </div>
-                    
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                      alert.decision === 'approve' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' :
+                      alert.decision === 'reject' ? 'bg-rose-50 text-rose-700 border border-rose-200/60' :
+                      'bg-amber-50 text-amber-700 border border-amber-200/60'
+                    }`}>
+                      {alert.decision}
+                    </span>
+
                     <button
                       onClick={() => onSelectCheque(alert.id)}
-                      className="flex items-center gap-1 text-xs font-bold text-primary hover:text-blue-700 bg-white border border-gray-200 px-3 py-1.5 rounded-lg hover:border-primary shadow-sm hover:shadow transition-all duration-200 group-hover:bg-blue-50"
+                      className="p-1 text-slate-400 hover:text-brand-600 hover:bg-slate-100 rounded-lg transition-colors"
+                      title="Inspect cheque"
                     >
-                      Audit
-                      <ArrowUpRight className="h-3 w-3" />
+                      <ChevronRight className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -223,73 +235,81 @@ const Dashboard = ({ stats, loading, onRefresh, onSelectCheque }) => {
           </div>
         </div>
 
-        {/* Right Content - Risk Distribution & System Status */}
-        <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm flex flex-col justify-between space-y-6">
-          {/* Risk Level Distribution */}
+        {/* Right: Risk Distribution & Quick Launch */}
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 flex flex-col justify-between space-y-6">
           <div>
-            <h4 className="font-bold text-gray-800 mb-4 pb-2 border-b">Risk Level Distribution</h4>
-            <div className="space-y-4">
-              {/* High Risk Bar */}
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 pb-3 border-b border-slate-100 mb-4">
+              Risk Distribution
+            </h4>
+            
+            <div className="space-y-3.5">
+              {/* High Risk */}
               <div className="space-y-1">
-                <div className="flex justify-between text-xs font-semibold">
-                  <span className="text-danger flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-danger"></span> High Risk
+                <div className="flex justify-between text-xs">
+                  <span className="font-semibold text-rose-600 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span> High Risk
                   </span>
-                  <span className="text-gray-600">{risk_counts.high} cheques ({getRiskPercentage(risk_counts.high)}%)</span>
+                  <span className="text-slate-500 font-mono text-[11px]">
+                    {risk_counts.high} ({getRiskPercentage(risk_counts.high)}%)
+                  </span>
                 </div>
-                <div className="w-full bg-gray-100 h-2 rounded-full overflow-hidden">
+                <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
                   <div 
-                    className="bg-danger h-2 rounded-full transition-all duration-500" 
+                    className="bg-rose-500 h-1.5 rounded-full transition-all duration-300" 
                     style={{ width: `${getRiskPercentage(risk_counts.high)}%` }}
-                  ></div>
+                  />
                 </div>
               </div>
 
-              {/* Medium Risk Bar */}
+              {/* Medium Risk */}
               <div className="space-y-1">
-                <div className="flex justify-between text-xs font-semibold">
-                  <span className="text-warning flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-warning"></span> Medium Risk
+                <div className="flex justify-between text-xs">
+                  <span className="font-semibold text-amber-600 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Medium Risk
                   </span>
-                  <span className="text-gray-600">{risk_counts.medium} cheques ({getRiskPercentage(risk_counts.medium)}%)</span>
+                  <span className="text-slate-500 font-mono text-[11px]">
+                    {risk_counts.medium} ({getRiskPercentage(risk_counts.medium)}%)
+                  </span>
                 </div>
-                <div className="w-full bg-gray-100 h-2 rounded-full overflow-hidden">
+                <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
                   <div 
-                    className="bg-warning h-2 rounded-full transition-all duration-500" 
+                    className="bg-amber-500 h-1.5 rounded-full transition-all duration-300" 
                     style={{ width: `${getRiskPercentage(risk_counts.medium)}%` }}
-                  ></div>
+                  />
                 </div>
               </div>
 
-              {/* Low Risk Bar */}
+              {/* Low Risk */}
               <div className="space-y-1">
-                <div className="flex justify-between text-xs font-semibold">
-                  <span className="text-success flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-success"></span> Low Risk
+                <div className="flex justify-between text-xs">
+                  <span className="font-semibold text-emerald-600 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Low / Authentic
                   </span>
-                  <span className="text-gray-600">{risk_counts.low} cheques ({getRiskPercentage(risk_counts.low)}%)</span>
+                  <span className="text-slate-500 font-mono text-[11px]">
+                    {risk_counts.low} ({getRiskPercentage(risk_counts.low)}%)
+                  </span>
                 </div>
-                <div className="w-full bg-gray-100 h-2 rounded-full overflow-hidden">
+                <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
                   <div 
-                    className="bg-success h-2 rounded-full transition-all duration-500" 
+                    className="bg-emerald-500 h-1.5 rounded-full transition-all duration-300" 
                     style={{ width: `${getRiskPercentage(risk_counts.low)}%` }}
-                  ></div>
+                  />
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Quick Action Station */}
-          <div className="bg-blue-50/50 rounded-xl p-4 border border-blue-100 text-center space-y-3">
-            <h5 className="font-bold text-gray-800 text-sm">Need to analyze more cheques?</h5>
-            <p className="text-xs text-gray-500">
-              Drag-and-drop or select cheque images to execute OCR and ELA analysis pipelines.
+          {/* Quick Upload CTA */}
+          <div className="bg-slate-50/70 rounded-xl p-4 border border-slate-200/70 text-center space-y-2.5">
+            <h5 className="text-xs font-bold text-slate-800">Scan New Cheque Document</h5>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Upload scanned image to run OCR, CAR/LAR validation, and signature verification.
             </p>
             <button
-              onClick={() => onSelectCheque(null)} // Switch to upload tab
-              className="w-full py-2 bg-primary hover:bg-blue-600 text-white font-bold text-sm rounded-lg transition-colors shadow-sm"
+              onClick={() => onSelectCheque(null)}
+              className="w-full py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-lg transition-colors shadow-xs"
             >
-              Upload Cheque File
+              Upload Document
             </button>
           </div>
         </div>
@@ -299,3 +319,4 @@ const Dashboard = ({ stats, loading, onRefresh, onSelectCheque }) => {
 };
 
 export default Dashboard;
+

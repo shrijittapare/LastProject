@@ -1,86 +1,130 @@
-import React from 'react';
-import { FileText, Clock, CheckCircle, XCircle, AlertCircle } from 'lucide-react';
+import React, { useState } from 'react';
+import { FileText, Clock, CheckCircle2, AlertCircle, XCircle, Search } from 'lucide-react';
 
 const ChequeList = ({ cheques, onSelectCheque, selectedId }) => {
-  const getStatusIcon = (status) => {
-    switch (status) {
-      case 'completed':
-        return <CheckCircle className="h-4 w-4 text-success" />;
-      case 'failed':
-        return <XCircle className="h-4 w-4 text-danger" />;
-      case 'processing':
-        return <Clock className="h-4 w-4 text-warning" />;
-      default:
-        return <AlertCircle className="h-4 w-4 text-gray-400" />;
-    }
-  };
+  const [searchTerm, setSearchTerm] = useState('');
 
-  const getStatusColor = (status) => {
+  const getStatusBadge = (status) => {
     switch (status) {
       case 'completed':
-        return 'bg-green-100 text-green-800';
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60">
+            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+            Completed
+          </span>
+        );
       case 'failed':
-        return 'bg-red-100 text-red-800';
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200/60">
+            <XCircle className="w-3 h-3 text-rose-600" />
+            Failed
+          </span>
+        );
       case 'processing':
-        return 'bg-yellow-100 text-yellow-800';
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200/60">
+            <Clock className="w-3 h-3 text-amber-600 animate-spin" />
+            Processing
+          </span>
+        );
       default:
-        return 'bg-gray-100 text-gray-800';
+        return (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200/60">
+            <Clock className="w-3 h-3 text-slate-400" />
+            Pending
+          </span>
+        );
     }
   };
 
   const formatDate = (dateString) => {
+    if (!dateString) return '';
     const date = new Date(dateString);
-    return date.toLocaleString();
+    return date.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
   };
 
-  if (!cheques || cheques.length === 0) {
+  const filteredCheques = (cheques || []).filter((c) => {
+    const term = searchTerm.toLowerCase();
     return (
-      <div className="text-center py-12 text-gray-500">
-        <FileText className="h-12 w-12 mx-auto mb-4 text-gray-300" />
-        <p>No cheques uploaded yet</p>
-      </div>
+      (c.filename && c.filename.toLowerCase().includes(term)) ||
+      (c.payee && c.payee.toLowerCase().includes(term)) ||
+      (c.status && c.status.toLowerCase().includes(term))
     );
-  }
+  });
 
   return (
-    <div className="space-y-3">
-      {cheques.map((cheque) => (
-        <div
-          key={cheque.id}
-          onClick={() => onSelectCheque(cheque.id)}
-          className={`p-4 rounded-lg border cursor-pointer transition-all ${
-            selectedId === cheque.id
-              ? 'border-primary bg-blue-50 shadow-md'
-              : 'border-gray-200 hover:border-primary hover:shadow-sm'
-          }`}
-        >
-          <div className="flex items-start justify-between">
-            <div className="flex items-start gap-3 flex-1">
-              <FileText className="h-5 w-5 text-gray-400 mt-0.5" />
-              <div className="flex-1 min-w-0">
-                <p className="font-medium text-gray-800 truncate">
-                  {cheque.filename}
-                </p>
-                <p className="text-xs text-gray-500 mt-1">
-                  {formatDate(cheque.upload_date)}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <span
-                className={`px-2 py-1 rounded-full text-xs font-medium ${getStatusColor(
-                  cheque.status
-                )}`}
-              >
-                {cheque.status}
-              </span>
-              {getStatusIcon(cheque.status)}
-            </div>
-          </div>
+    <div className="space-y-2.5">
+      {/* Search Input */}
+      <div className="relative">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+        <input
+          type="text"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="Filter queue by name..."
+          className="w-full pl-8 pr-3 py-1.5 bg-slate-50 hover:bg-slate-100/70 focus:bg-white text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-500 focus:border-brand-500 transition-colors text-slate-700 placeholder-slate-400"
+        />
+      </div>
+
+      {filteredCheques.length === 0 ? (
+        <div className="text-center py-8 px-4 rounded-xl border border-dashed border-slate-200 bg-slate-50/50">
+          <FileText className="w-7 h-7 mx-auto mb-2 text-slate-300" />
+          <p className="text-xs font-medium text-slate-500">
+            {cheques && cheques.length > 0 ? 'No matching cheques' : 'No cheques in queue'}
+          </p>
         </div>
-      ))}
+      ) : (
+        <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-0.5">
+          {filteredCheques.map((cheque) => {
+            const isSelected = selectedId === cheque.id;
+            return (
+              <div
+                key={cheque.id}
+                onClick={() => onSelectCheque(cheque.id)}
+                className={`group relative p-2.5 rounded-xl border transition-all cursor-pointer text-left ${
+                  isSelected
+                    ? 'bg-brand-50/60 border-brand-500/40 shadow-xs'
+                    : 'bg-white hover:bg-slate-50/80 border-slate-200/80 hover:border-slate-300'
+                }`}
+              >
+                {/* Left accent indicator for selected item */}
+                {isSelected && (
+                  <div className="absolute left-0 top-2 bottom-2 w-1 bg-brand-600 rounded-r-full" />
+                )}
+
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 pl-1">
+                    <p
+                      className={`text-xs font-semibold truncate ${
+                        isSelected ? 'text-brand-900' : 'text-slate-800 group-hover:text-slate-900'
+                      }`}
+                      title={cheque.filename}
+                    >
+                      {cheque.filename}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1 font-mono">
+                      <span>#{cheque.id}</span>
+                      <span>•</span>
+                      <span>{formatDate(cheque.upload_date)}</span>
+                    </p>
+                  </div>
+                  <div className="flex-shrink-0">
+                    {getStatusBadge(cheque.status)}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
 
 export default ChequeList;
+
