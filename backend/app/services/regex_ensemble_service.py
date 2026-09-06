@@ -167,8 +167,21 @@ class RegexEnsembleService:
                    .replace('S', '5').replace('B', '8'))
 
         # Strategy 1: strip E-13B delimiters (c, ⑆, ⑈, :, |)
-        stripped = re.sub(r'[cCabdABD⑆⑈⑉⑇:\'"|]+', ' ', cleaned)
-        tokens = [t for t in stripped.split() if t.isdigit()]
+        stripped = re.sub(r'[cCabdABD⑆⑈⑉⑇:\'\"|«»\[\]{}()<>\-_\\/=]+', ' ', cleaned)
+        raw_tokens = [t for t in stripped.split() if t.isdigit()]
+
+        tokens = []
+        for t in raw_tokens:
+            if len(t) == 6 or len(t) == 9 or len(t) == 2 or (10 <= len(t) <= 14):
+                tokens.append(t)
+            elif len(t) == 15:
+                tokens.extend([t[:6], t[6:]])
+            elif len(t) == 17 or len(t) == 18 or len(t) >= 21:
+                tokens.extend([t[:6], t[6:15], t[15:]])
+            elif len(t) == 7 and t.startswith('0'):
+                tokens.append(t[1:])
+            else:
+                tokens.append(t)
 
         results: Dict[str, Optional[str]] = {
             "cheque_number": None,

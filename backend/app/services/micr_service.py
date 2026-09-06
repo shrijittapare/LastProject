@@ -63,39 +63,59 @@ class MICRService:
         "244": "RBL Bank"
     }
 
-    def crop_micr_band(self, image: np.ndarray) -> np.ndarray:
-        """Crop bottom 18% of the cheque where MICR band is located"""
+    def crop_micr_band(self, image: np.ndarray, slice_idx: int = 0) -> np.ndarray:
+        """Crop bottom band of the cheque with multiple slice strategies"""
         height, width = image.shape[:2]
-        ymin = int(height * 0.80)
-        ymax = height
-        return image[ymin:ymax, 0:width]
+        x_min = int(width * 0.01)
+        x_max = int(width * 0.99)
+        if slice_idx == 0:
+            y_min = int(height * 0.78)
+            y_max = height
+        elif slice_idx == 1:
+            y_min = int(height * 0.82)
+            y_max = height
+        else:
+            y_min = int(height * 0.74)
+            y_max = int(height * 0.98)
+        return image[max(0, y_min):min(height, y_max), max(0, x_min):min(width, x_max)]
 
     def extract_micr_from_image(self, image: np.ndarray, ocr_engine) -> Dict:
         """
-        Crop the MICR band, apply dedicated high-contrast MICR enhancement,
-        run targeted OCR, and parse structured CTS-2010 fields.
+        Multi-slice crop with dedicated enhancement and upscale for MICR band OCR.
+        Tries multiple vertical positions to reliably capture E-13B digits.
         """
+        best_result = self._empty_result("MICR band not detected")
         try:
-            crop = self.crop_micr_band(image)
-            if crop.size == 0:
-                return self._empty_result("MICR crop region empty")
+            for s_idx in range(3):
+                crop = self.crop_micr_band(image, slice_idx=s_idx)
+                if crop.size == 0:
+                    continue
 
-            enhanced_crop = ForensicsService.enhance_for_micr_ocr(crop)
+                ch, cw = crop.shape[:2]
+                if ch < 80:
+                    scale = max(2.0, 80.0 / ch)
+                    crop_scaled = cv2.resize(crop, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                else:
+                    crop_scaled = crop
 
-            # Run OCR on enhanced MICR strip
-            ocr_res = ocr_engine.ocr(enhanced_crop, cls=False)
-            if not ocr_res or not ocr_res[0]:
-                # Fall back to raw crop
-                ocr_res = ocr_engine.ocr(crop, cls=False)
+                enhanced_crop = ForensicsService.enhance_for_micr_ocr(crop_scaled)
 
-            if not ocr_res or not ocr_res[0]:
-                return self._empty_result("No text detected in MICR strip")
+                # Try enhanced crop first
+                ocr_res = ocr_engine.ocr(enhanced_crop, cls=False)
+                if not ocr_res or not ocr_res[0]:
+                    # Fall back to scaled raw crop
+                    ocr_res = ocr_engine.ocr(crop_scaled, cls=False)
 
-            lines = [l[1][0] for l in ocr_res[0]]
-            raw_text = " ".join(lines)
+                if ocr_res and ocr_res[0]:
+                    lines = [l[1][0] for l in ocr_res[0]]
+                    raw_text = " ".join(lines)
+                    parsed = self.parse_micr_from_text(raw_text)
+                    if parsed.get("is_valid"):
+                        return parsed
+                    if parsed.get("cheque_number") or parsed.get("micr_code"):
+                        best_result = parsed
 
-            # Clean and parse text
-            return self.parse_micr_from_text(raw_text)
+            return best_result
 
         except Exception as e:
             return self._empty_result(f"MICR extraction error: {str(e)}")
@@ -103,35 +123,75 @@ class MICRService:
     def parse_micr_from_text(self, text: str) -> Dict:
         """
         Parse MICR tokens from extracted OCR text or dedicated MICR string.
-        Handles both standard and symbol-annotated CTS-2010 formats:
+        Handles standard, symbol-annotated, and merged CTS-2010 formats:
         Standard: "000123 400024012 1234567890 10"
-        Delimited: "c000123c 400024012: 1234567890c 10" or "⑆000123⑆ 400024012⑈ 1234567890⑆ 10"
+        Merged: "206113380040050052980" -> cheque: 206113, micr: 380040050
         """
         if not text or len(text.strip()) == 0:
             return self._empty_result("No text provided for MICR parsing")
 
         # Normalize common OCR character confusions in numeric zones
         cleaned = text.replace('o', '0').replace('O', '0').replace('I', '1').replace('l', '1')
+        cleaned = cleaned.replace('|', '1').replace('i', '1').replace('!', '1')
         cleaned = cleaned.replace('S', '5').replace('s', '5').replace('B', '8')
+        cleaned = cleaned.replace('Z', '2').replace('z', '2')
 
-        # Strategy 1: Extract all digit sequences after stripping E-13B delimiters (c, a, b, d, ⑆, ⑈, ⑉, ⑇, :, ', ", |)
-        token_str = re.sub(r'[cCabCd⑆⑈⑉⑇:\'\"|]+', ' ', cleaned)
-        tokens = [t.strip() for t in token_str.split() if t.strip().isdigit()]
+        # Strip E-13B delimiters and punctuation
+        token_str = re.sub(r'[cCabCdABD⑆⑈⑉⑇:\'\"|«»\[\]{}()<>\-_\\/=]+', ' ', cleaned)
+        raw_tokens = [t.strip() for t in token_str.split() if t.strip().isdigit()]
+
+        # Decompose merged tokens (common when spaces are not detected)
+        tokens = []
+        for t in raw_tokens:
+            if len(t) == 6 or len(t) == 9 or len(t) == 2 or (10 <= len(t) <= 14):
+                tokens.append(t)
+            elif len(t) == 15:
+                # 6 digits cheque_no + 9 digits micr_code
+                tokens.extend([t[:6], t[6:]])
+            elif len(t) == 17:
+                # 6 cheque_no + 9 micr_code + 2 txn_code
+                tokens.extend([t[:6], t[6:15], t[15:]])
+            elif len(t) == 18:
+                # 6 cheque_no + 9 micr_code + 3 branch/txn
+                tokens.extend([t[:6], t[6:15], t[15:]])
+            elif len(t) >= 21:
+                # 6 cheque_no + 9 micr_code + account/txn
+                tokens.extend([t[:6], t[6:15], t[15:]])
+            elif len(t) == 7 and t.startswith('0'):
+                tokens.append(t[1:])
+            elif len(t) == 10 and t.startswith('0'):
+                tokens.append(t[1:])
+            else:
+                tokens.append(t)
 
         cheque_no = None
         micr_code = None
         account_no = None
         txn_code = None
 
-        # Check sequential 4-tuple or 3-tuple
+        # Prioritize exact standalone tokens from raw_tokens
+        exact_6 = [t for t in raw_tokens if len(t) == 6]
+        if exact_6:
+            # Standalone 6-digit token starting with '0' is most likely the cheque number
+            cheque_no = exact_6[-1] if len(exact_6) > 1 and exact_6[-1].startswith('0') else exact_6[0]
+
+        exact_9 = [t for t in raw_tokens if len(t) == 9]
+        if exact_9:
+            micr_code = exact_9[0]
+
+        # Strategy 1: Check sequential 4-tuple or 3-tuple
         if len(tokens) >= 4:
             if len(tokens[0]) == 6 and len(tokens[1]) == 9 and 6 <= len(tokens[2]) <= 18 and len(tokens[3]) == 2:
-                return self._build_result(tokens[0], tokens[1], tokens[2], tokens[3], raw_micr=text)
+                c_no = cheque_no or tokens[0]
+                m_code = micr_code or tokens[1]
+                return self._build_result(c_no, m_code, tokens[2], tokens[3], raw_micr=text)
 
         if len(tokens) >= 3:
             if len(tokens[0]) == 6 and len(tokens[1]) == 9 and 6 <= len(tokens[2]) <= 18:
+                c_no = cheque_no or tokens[0]
+                m_code = micr_code or tokens[1]
                 t_code = tokens[3] if len(tokens) > 3 and len(tokens[3]) == 2 else None
-                return self._build_result(tokens[0], tokens[1], tokens[2], t_code, raw_micr=text)
+                return self._build_result(c_no, m_code, tokens[2], t_code, raw_micr=text)
 
         # Strategy 2: Search by token lengths individually
         for t in tokens:
@@ -144,7 +204,7 @@ class MICRService:
             elif not txn_code and len(t) == 2 and t in self.CTS_TRANSACTION_CODES:
                 txn_code = t
 
-        # Strategy 3: Regex fallbacks if tokens were merged
+        # Strategy 3: Regex fallbacks if tokens were merged or embedded
         if not cheque_no:
             m_c = re.search(r'(?:^|[^\d])(\d{6})(?:[^\d]|$)', cleaned)
             if m_c:
