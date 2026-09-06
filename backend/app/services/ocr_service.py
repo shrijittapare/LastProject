@@ -301,6 +301,134 @@ class OCRService:
         avg_conf = sum(confs) / len(confs) if confs else 0.0
         return crop_text, round(avg_conf, 4), boxes
 
+    # =========================================================
+    # Anchor Detection Helpers
+    # =========================================================
+
+    def _detect_anchors(
+        self,
+        bounding_boxes: List[Dict],
+        img_shape: Tuple,
+    ) -> Dict[str, Dict]:
+        """
+        Scan Pass-1 bounding boxes to locate well-known printed label anchors.
+        Returns a dict keyed by anchor name with the matching box metadata.
+
+        Anchors detected:
+          'pay'          - PAY / Pay to / Pay to the order of
+          'rupees'       - RUPEES / रुपये / रूपए
+          'rupee_symbol' - ₹ (standalone or prefixed to digits)
+          'ac_no'        - A/c No. / Account No. / Ac No
+          'date_label'   - Date (standalone label near top-right)
+        """
+        h, w = img_shape[:2]
+        h = max(h, 1)
+        w = max(w, 1)
+
+        ANCHOR_RE = {
+            "pay": re.compile(
+                r'(?i)^(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay'
+                r'|या\s+धारक\s+को|धारक\s+को|अदा\s+करें)$'
+            ),
+            "rupees": re.compile(
+                r'(?i)^(?:rupees?|ruppees?|rs\.?|inr|रुपये|रूपए)\s*$'
+            ),
+            "rupee_symbol": re.compile(r'^[₹]'),
+            "ac_no": re.compile(
+                r'(?i)(?:a[/.]?c\.?\s*no\.?|account\s*no\.?|ac\s*no\.?|खाता\s*सं\.?)'
+            ),
+            "date_label": re.compile(r'(?i)^date[:\s]*$'),
+        }
+
+        # Position sanity bounds per anchor (cy, cx ranges in normalised coords)
+        ANCHOR_BOUNDS = {
+            "pay":          {"cy": (0.10, 0.45), "cx": (0.00, 0.40)},
+            "rupees":       {"cy": (0.20, 0.65), "cx": (0.00, 0.55)},
+            "rupee_symbol": {"cy": (0.20, 0.70), "cx": (0.00, 1.00)},
+            "ac_no":        {"cy": (0.35, 0.78), "cx": (0.00, 0.55)},
+            "date_label":   {"cy": (0.05, 0.25), "cx": (0.55, 1.00)},
+        }
+
+        anchors: Dict[str, Dict] = {}
+        for item in bounding_boxes:
+            box = item.get("box", [[0, 0], [0, 0], [0, 0], [0, 0]])
+            if len(box) >= 3:
+                cx = (box[0][0] + box[1][0]) / (2.0 * w)
+                cy = (box[0][1] + box[2][1]) / (2.0 * h)
+            else:
+                cx, cy = 0.5, 0.5
+            t = item.get("text", "").strip()
+
+            for anchor_name, pattern in ANCHOR_RE.items():
+                if anchor_name in anchors:
+                    continue  # first match wins
+                if not pattern.search(t):
+                    continue
+                bounds = ANCHOR_BOUNDS[anchor_name]
+                cy_ok = bounds["cy"][0] <= cy <= bounds["cy"][1]
+                cx_ok = bounds["cx"][0] <= cx <= bounds["cx"][1]
+                if cy_ok and cx_ok:
+                    anchors[anchor_name] = {
+                        **item,
+                        "cx": cx,
+                        "cy": cy,
+                    }
+        return anchors
+
+    def _find_value_after_anchor(
+        self,
+        anchor: Dict,
+        all_boxes: List[Dict],
+        img_shape: Tuple,
+        direction: str = "right",
+        cy_tolerance: float = 0.06,
+        cx_min_offset: float = 0.02,
+        max_cx: float = 0.95,
+        max_cy: float = 1.00,
+    ) -> List[Dict]:
+        """
+        Given an anchor box, return nearby content boxes in the specified direction.
+
+        direction='right': same row (|cy - anchor.cy| < cy_tolerance),
+                           cx strictly greater than anchor.cx + cx_min_offset.
+        direction='below': same column range (|cx - anchor.cx| < cy_tolerance),
+                           cy strictly greater than anchor.cy + cx_min_offset.
+
+        Results are sorted by cx (right) or cy (below) ascending.
+        """
+        h, w = img_shape[:2]
+        h = max(h, 1)
+        w = max(w, 1)
+
+        anchor_cx = anchor.get("cx", 0.5)
+        anchor_cy = anchor.get("cy", 0.5)
+
+        results: List[Dict] = []
+        for item in all_boxes:
+            box = item.get("box", [[0, 0], [0, 0], [0, 0], [0, 0]])
+            if len(box) >= 3:
+                cx = (box[0][0] + box[1][0]) / (2.0 * w)
+                cy = (box[0][1] + box[2][1]) / (2.0 * h)
+            else:
+                cx, cy = 0.5, 0.5
+
+            if direction == "right":
+                if (cx > anchor_cx + cx_min_offset
+                        and abs(cy - anchor_cy) < cy_tolerance
+                        and cx <= max_cx
+                        and cy <= max_cy):
+                    results.append({**item, "cx": cx, "cy": cy})
+            elif direction == "below":
+                if (cy > anchor_cy + cx_min_offset
+                        and abs(cx - anchor_cx) < cy_tolerance
+                        and cx <= max_cx
+                        and cy <= max_cy):
+                    results.append({**item, "cx": cx, "cy": cy})
+
+        sort_key = "cx" if direction == "right" else "cy"
+        results.sort(key=lambda b: b.get(sort_key, 0))
+        return results
+
     def extract_structured_fields(
         self,
         full_text: str,
@@ -312,6 +440,10 @@ class OCRService:
     ) -> Dict:
         """
         Dual-Pass Spatial & Targeted Crop Field Extraction calibrated for CTS-2010 cheques.
+        Pass 0 (NEW): Anchor-based extraction using printed label text as primary signal.
+        Pass 1: Spatial zone classification of bounding boxes.
+        Pass 2: Targeted crop OCR on template-derived ROIs.
+        Pass 3: Regex ensemble normalization.
         """
         h, w = img_shape[:2]
         h = max(h, 1)
@@ -333,6 +465,12 @@ class OCRService:
 
         def get_z(fld: str) -> Dict[str, float]:
             return active_zones.get(fld, fallback_zones.get(fld, {"y1": 0.0, "y2": 1.0, "x1": 0.0, "x2": 1.0}))
+
+        # ----------------------------------------------------------------
+        # PASS 0: Printed-label anchor detection
+        # These anchor boxes drive Priority-0 extraction for each field.
+        # ----------------------------------------------------------------
+        anchors = self._detect_anchors(bounding_boxes, img_shape)
 
         PAY_ANCHOR_EXACT = re.compile(
             r'(?i)^(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay|a/c\s+payee\s+only|a/c\s+payee|या\s+धारक\s+को|धारक\s+को|अदा\s+करें)$'
@@ -566,22 +704,44 @@ class OCRService:
 
             return p
 
-        # Priority 1: Check if any payee box had a PAY prefix (e.g. "PAY Teach Lane")
         payee_val = None
         payee_conf = 0.0
         payee_source = "pass1_zone"
         payee_raw = ""
 
-        for b in payee_boxes:
-            b_text = b.get("text", "").strip()
-            if PAY_ANCHOR_PREFIX.match(b_text):
-                cleaned_cand = _clean_payee(b_text)
-                if cleaned_cand:
-                    payee_val = cleaned_cand
-                    payee_conf = b.get("confidence", 0.0)
-                    payee_raw = b_text
-                    payee_source = "pass1_anchor"
-                    break
+        # Priority 0: Anchor — text immediately to the right of the PAY label
+        if "pay" in anchors:
+            _pay_anc = anchors["pay"]
+            _anc_val_boxes = self._find_value_after_anchor(
+                _pay_anc, bounding_boxes, img_shape,
+                direction="right", cy_tolerance=0.07, cx_min_offset=0.02, max_cx=0.80
+            )
+            _anc_texts = [b.get("text", "") for b in _anc_val_boxes
+                          if not BANK_HEADER_RE.search(b.get("text", ""))
+                          and not any(k in b.get("text", "").lower()
+                                      for k in ["rupees", "thousand", "lakh", "crore", "only"])]
+            if _anc_texts:
+                _anc_str = " ".join(_anc_texts)
+                _anc_cand = _clean_payee(_anc_str)
+                if _anc_cand and len(_anc_cand) >= 2:
+                    payee_val = _anc_cand
+                    _confs = [b.get("confidence", 0.0) for b in _anc_val_boxes]
+                    payee_conf = sum(_confs) / len(_confs) if _confs else 0.75
+                    payee_raw = _anc_str
+                    payee_source = "anchor_pay"
+
+        # Priority 1: Check if any payee box had a PAY prefix (e.g. "PAY Teach Lane")
+        if not payee_val:
+            for b in payee_boxes:
+                b_text = b.get("text", "").strip()
+                if PAY_ANCHOR_PREFIX.match(b_text):
+                    cleaned_cand = _clean_payee(b_text)
+                    if cleaned_cand:
+                        payee_val = cleaned_cand
+                        payee_conf = b.get("confidence", 0.0)
+                        payee_raw = b_text
+                        payee_source = "pass1_anchor"
+                        break
 
         # Priority 2: Filtered payee boxes in zone
         if not payee_val:
@@ -652,6 +812,35 @@ class OCRService:
                 if parsed is not None:
                     return w
             return None
+
+        # Priority 0: Anchor — text immediately to the right of RUPEES / रुपये label
+        if "rupees" in anchors:
+            _rup_anc = anchors["rupees"]
+            # Sub-case A: the anchor box itself contains the words after RUPEES
+            _rup_box_text = _rup_anc.get("text", "")
+            _words_in_box = re.sub(r'(?i)^(rupees?|ruppees?|rs\.?|inr|रुपये|रूपए)\s*', '', _rup_box_text).strip()
+            if _words_in_box:
+                _anc_cand = _clean_amount_words(_words_in_box)
+                if _anc_cand:
+                    amount_words_val = _anc_cand
+                    words_conf = _rup_anc.get("confidence", 0.75)
+                    words_source = "anchor_rupees"
+            # Sub-case B: words are in separate boxes to the right of RUPEES
+            if not amount_words_val:
+                _anc_val_boxes = self._find_value_after_anchor(
+                    _rup_anc, bounding_boxes, img_shape,
+                    direction="right", cy_tolerance=0.07, cx_min_offset=0.02, max_cx=0.95
+                )
+                _anc_texts = [b.get("text", "") for b in _anc_val_boxes
+                              if not BANK_HEADER_RE.search(b.get("text", ""))]
+                if _anc_texts:
+                    _anc_str = " ".join(_anc_texts)
+                    _anc_cand = _clean_amount_words(_anc_str)
+                    if _anc_cand:
+                        amount_words_val = _anc_cand
+                        _confs = [b.get("confidence", 0.0) for b in _anc_val_boxes]
+                        words_conf = sum(_confs) / len(_confs) if _confs else 0.75
+                        words_source = "anchor_rupees"
 
         # First try individual boxes in amount words (e.g. "*FiftyThousand Only/-")
         for b in amount_words_boxes:
@@ -740,6 +929,34 @@ class OCRService:
                 return v
             return None
 
+        # Priority 0: Anchor — ₹ symbol box (value in same box OR immediately right)
+        if "rupee_symbol" in anchors and not amount_figures_val:
+            _rs_anc = anchors["rupee_symbol"]
+            _rs_text = _rs_anc.get("text", "")
+            # Sub-case A: same box contains digits → "₹50,000"
+            _rs_cand = _parse_courtesy_figures(_rs_text)
+            if _rs_cand:
+                _rs_parsed = AmountValidator.parse_courtesy_amount(_rs_cand)
+                if _rs_parsed is not None and _rs_parsed >= 10:
+                    amount_figures_val = _rs_cand
+                    figures_conf = _rs_anc.get("confidence", 0.80)
+                    figures_source = "anchor_rupee_symbol"
+            # Sub-case B: ₹ alone, number in box(es) to the right
+            if not amount_figures_val:
+                _anc_val_boxes = self._find_value_after_anchor(
+                    _rs_anc, bounding_boxes, img_shape,
+                    direction="right", cy_tolerance=0.07, cx_min_offset=0.01, max_cx=0.98
+                )
+                for _avb in _anc_val_boxes:
+                    _avb_cand = _parse_courtesy_figures(_avb.get("text", ""))
+                    if _avb_cand:
+                        _avb_parsed = AmountValidator.parse_courtesy_amount(_avb_cand)
+                        if _avb_parsed is not None and _avb_parsed >= 10:
+                            amount_figures_val = _avb_cand
+                            figures_conf = _avb.get("confidence", 0.0)
+                            figures_source = "anchor_rupee_symbol"
+                            break
+
         # First check individual boxes in courtesy box region (highest confidence first)
         for b in sorted(amount_figures_boxes, key=lambda x: x.get("confidence", 0), reverse=True):
             cand = _parse_courtesy_figures(b.get("text", ""))
@@ -798,6 +1015,32 @@ class OCRService:
         account_raw, account_conf = join_and_score(account_boxes)
         account_val = None
         account_source = "pass1_zone"
+        account_conf = 0.0
+
+        # Priority 0: Anchor — number immediately to the right of A/c No. / Account No. label
+        if "ac_no" in anchors:
+            _ac_anc = anchors["ac_no"]
+            # Sub-case A: label box itself contains the number e.g. "A/c No. 37619490535"
+            _ac_box_text = _ac_anc.get("text", "")
+            _ac_box_num = re.sub(r'(?i)a[/.]?c\.?\s*no\.?|account\s*no\.?|ac\s*no\.?|खाता\s*सं\.?', '', _ac_box_text).strip()
+            _m_inline = re.search(r'\b(\d{9,18})\b', _ac_box_num)
+            if _m_inline:
+                account_val = _m_inline.group(1)
+                account_conf = _ac_anc.get("confidence", 0.80)
+                account_source = "anchor_ac_no"
+            # Sub-case B: number is in adjacent box(es) to the right
+            if not account_val:
+                _anc_val_boxes = self._find_value_after_anchor(
+                    _ac_anc, bounding_boxes, img_shape,
+                    direction="right", cy_tolerance=0.07, cx_min_offset=0.01, max_cx=0.90
+                )
+                for _avb in _anc_val_boxes:
+                    _m_acc = re.search(r'\b(\d{9,18})\b', _avb.get("text", ""))
+                    if _m_acc:
+                        account_val = _m_acc.group(1)
+                        account_conf = _avb.get("confidence", 0.0)
+                        account_source = "anchor_ac_no"
+                        break
 
         # Check account boxes (sorted by cy ascending to prioritize main account box over cheque prefix)
         for b in sorted(account_boxes, key=lambda x: (x.get("cy", 0), -x.get("confidence", 0))):
