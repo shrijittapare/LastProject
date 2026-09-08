@@ -5,9 +5,9 @@ from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 
-from .api import cheques, audit
+from .api import cheques, audit, customers
 from .models.database import engine, Base
-from .models.cheque import Cheque, OCRResult, FraudAnalysis, SpecimenSignature, AuditLog
+from .models.cheque import Cheque, OCRResult, FraudAnalysis, SpecimenSignature, AuditLog, Customer
 from .services.ocr_service import OCRService
 from .services.fraud_service import FraudService
 from .utils.storage import StorageService
@@ -64,6 +64,7 @@ app.add_middleware(
 # Include API routers
 app.include_router(cheques.router)
 app.include_router(audit.router)
+app.include_router(customers.router)
 
 # Mount static files for uploaded images
 UPLOAD_DIR = Path("./uploads")

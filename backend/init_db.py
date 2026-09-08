@@ -3,7 +3,7 @@ Initialize MySQL database with schema
 Run this script to create all tables
 """
 from app.models.database import engine, Base
-from app.models.cheque import Cheque, OCRResult, FraudAnalysis, AuditLog, SpecimenSignature
+from app.models.cheque import Cheque, OCRResult, FraudAnalysis, AuditLog, SpecimenSignature, Customer
 from sqlalchemy import text, inspect
 
 def init_db():

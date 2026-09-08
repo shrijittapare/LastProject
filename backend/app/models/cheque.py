@@ -77,3 +77,15 @@ class AuditLog(Base):
     user_id = Column(String(100), default="system")
     details = Column(Text)
     timestamp = Column(DateTime, default=datetime.utcnow)
+
+class Customer(Base):
+    __tablename__ = "customers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_number = Column(String(50), unique=True, nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    chequebook_issued = Column(Boolean, default=False, nullable=False)
+    signature_path = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+

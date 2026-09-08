@@ -96,3 +96,25 @@ class AuditLog(AuditLogBase):
 
     class Config:
         from_attributes = True
+
+class CustomerBase(BaseModel):
+    account_number: str
+    name: str
+    chequebook_issued: bool = False
+
+class CustomerCreate(CustomerBase):
+    pass
+
+class CustomerUpdate(BaseModel):
+    name: Optional[str] = None
+    chequebook_issued: Optional[bool] = None
+
+class Customer(CustomerBase):
+    id: int
+    signature_path: Optional[str] = None
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+

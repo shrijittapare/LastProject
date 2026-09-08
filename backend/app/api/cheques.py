@@ -13,7 +13,8 @@ from ..models.cheque import (
     OCRResult as OCRResultModel,
     FraudAnalysis as FraudAnalysisModel,
     SpecimenSignature as SpecimenModel,
-    AuditLog as AuditLogModel
+    AuditLog as AuditLogModel,
+    Customer as CustomerModel
 )
 from ..models.schemas import (
     ChequeCreate,
@@ -71,12 +72,17 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
         # Extract structured fields
         account_no = extracted.get("account_number")
 
-        # Step 2: Check for Reference Specimen Signature
+        # Step 2: Check Customer record and Specimen Signature
         ref_specimen_path = None
+        customer = None
         if account_no:
-            specimen = db.query(SpecimenModel).filter(SpecimenModel.account_number == account_no).first()
-            if specimen:
-                ref_specimen_path = specimen.specimen_file_path
+            customer = db.query(CustomerModel).filter(CustomerModel.account_number == account_no).first()
+            if customer and customer.signature_path:
+                ref_specimen_path = customer.signature_path
+            else:
+                specimen = db.query(SpecimenModel).filter(SpecimenModel.account_number == account_no).first()
+                if specimen:
+                    ref_specimen_path = specimen.specimen_file_path
 
         # Step 3: Fetch existing perceptual hashes for duplicate check
         existing_cheques = db.query(ChequeModel).filter(
@@ -93,6 +99,25 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
             reference_specimen_path=ref_specimen_path,
             existing_hashes=existing_hashes
         )
+
+        # Step 5: Check Chequebook Issuance Status
+        if customer and not customer.chequebook_issued:
+            fraud_result["score"] = max(fraud_result["score"], 85.0)
+            fraud_result["risk_level"] = "high"
+            fraud_result["decision"] = "reject"
+            suspicious = fraud_result.get("suspicious_regions") or []
+            if isinstance(suspicious, str):
+                try:
+                    suspicious = json.loads(suspicious)
+                except Exception:
+                    suspicious = []
+            suspicious.append({
+                "type": "chequebook_not_issued",
+                "description": f"Customer '{customer.name}' (A/C: {customer.account_number}) has NOT been issued a chequebook by the bank",
+                "severity": "high"
+            })
+            fraud_result["suspicious_regions"] = suspicious
+
 
         # Update Cheque entity with extracted metadata
         cheque.perceptual_hash = fraud_result.get("phash")

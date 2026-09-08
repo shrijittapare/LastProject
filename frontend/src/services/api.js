@@ -59,4 +59,45 @@ export const auditAPI = {
   },
 };
 
+export const customerAPI = {
+  getCustomers: async (search = '') => {
+    const params = search ? { search } : {};
+    const response = await api.get('/api/customers', { params });
+    return response.data;
+  },
+
+  getCustomer: async (id) => {
+    const response = await api.get(`/api/customers/${id}`);
+    return response.data;
+  },
+
+  getCustomerByAccount: async (accountNumber) => {
+    const response = await api.get(`/api/customers/account/${accountNumber}`);
+    return response.data;
+  },
+
+  createCustomer: async (formData) => {
+    const response = await api.post('/api/customers', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+    return response.data;
+  },
+
+  updateCustomer: async (id, formData) => {
+    const response = await api.put(`/api/customers/${id}`, formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+    });
+    return response.data;
+  },
+
+  deleteCustomer: async (id) => {
+    const response = await api.delete(`/api/customers/${id}`);
+    return response.data;
+  },
+};
+
 export default api;

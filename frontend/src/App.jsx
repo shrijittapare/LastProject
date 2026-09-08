@@ -9,13 +9,15 @@ import {
   Play,
   ArrowRight,
   SlidersHorizontal,
-  CheckCircle2
+  CheckCircle2,
+  Users
 } from 'lucide-react';
 import Dashboard from './components/Dashboard';
 import ChequeUploader from './components/ChequeUploader';
 import ChequeViewer from './components/ChequeViewer';
 import ChequeList from './components/ChequeList';
 import AuditLogViewer from './components/AuditLogViewer';
+import CustomerManagement from './components/CustomerManagement';
 import { chequeAPI, auditAPI } from './services/api';
 
 function App() {
@@ -118,6 +120,7 @@ function App() {
     { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
     { id: 'upload', label: 'Scan & Ingest', icon: UploadCloud },
     { id: 'view', label: 'Spatial Inspector', icon: FileCheck2 },
+    { id: 'customers', label: 'Customers', icon: Users },
     { id: 'audit', label: 'Audit Trail', icon: History },
   ];
 
@@ -308,6 +311,10 @@ function App() {
                   />
                 )}
               </div>
+            )}
+
+            {activeTab === 'customers' && (
+              <CustomerManagement />
             )}
 
             {activeTab === 'audit' && (
