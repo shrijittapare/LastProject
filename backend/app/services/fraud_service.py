@@ -152,9 +152,12 @@ class FraudService:
         # -------------------------------------------------------------
         # 7. SIGNATURE VERIFICATION
         # -------------------------------------------------------------
+        template_key = extracted_fields.get("template_key") or ocr_result.get("template_key")
         signature_analysis = self.signature_service.verify_signatures(
             current_image_path_or_array=cv_img,
-            reference_image_path_or_array=reference_specimen_path
+            reference_image_path_or_array=reference_specimen_path,
+            template_key=template_key,
+            ocr_fields=extracted_fields
         )
         sig_verdict = signature_analysis.get("decision")
         if sig_verdict == "mismatch":

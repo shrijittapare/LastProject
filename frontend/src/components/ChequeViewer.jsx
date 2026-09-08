@@ -88,7 +88,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
   const forensicDetails = fraudAnalysis?.forensic_details || {};
   const amountData = forensicDetails?.amount_validation || {};
   const micrData = forensicDetails?.micr_validation || {};
-  const signatureData = forensicDetails?.signature_analysis || {};
+  const signatureData = forensicDetails?.signature_analysis || fraudAnalysis?.signature_data || {};
   const dateData = forensicDetails?.date_validation || extractedFields?.date_policy || {};
 
   const handleReviewSubmit = async (e) => {
@@ -681,6 +681,269 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Signature Biometric Verification & Specimen Comparison Panel */}
+      {fraudAnalysis && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-600">
+                <Fingerprint className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+                  Biometric Signature Verification & Specimen Analysis
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Multi-metric topological, morphological & guideline-suppressed stroke matching
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {signatureData.decision && (
+                <span
+                  className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-2xs ${
+                    signatureData.decision === 'match'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                      : signatureData.decision === 'suspicious'
+                      ? 'bg-amber-50 text-amber-800 border border-amber-300'
+                      : 'bg-rose-50 text-rose-800 border border-rose-300'
+                  }`}
+                >
+                  {signatureData.decision === 'match' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : signatureData.decision === 'suspicious' ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                  )}
+                  {signatureData.decision === 'match'
+                    ? 'Authentic Specimen Match'
+                    : signatureData.decision === 'suspicious'
+                    ? 'Discrepancy (Flagged)'
+                    : signatureData.decision === 'missing_signature'
+                    ? 'Signature Missing'
+                    : 'Forgery Detected'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="p-5 space-y-5">
+            {/* Visual Side-by-Side Specimen Crops & Heatmap */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Crop 1: Submitted Cheque ROI */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50 flex flex-col shadow-2xs">
+                <div className="px-3 py-2 bg-slate-100/90 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                    Cheque Signature (ROI)
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-medium bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                    Auto-Cropped
+                  </span>
+                </div>
+                <div className="p-3 flex items-center justify-center min-h-[140px] bg-white">
+                  {signatureData.extracted_sig_crop_b64 ? (
+                    <img
+                      src={`data:image/png;base64,${signatureData.extracted_sig_crop_b64}`}
+                      alt="Cheque Signature Crop"
+                      className="max-h-28 max-w-full object-contain rounded border border-slate-100 shadow-2xs"
+                    />
+                  ) : (
+                    <div className="text-center text-slate-400 text-xs py-4">
+                      <Fingerprint className="w-8 h-8 mx-auto mb-1 text-slate-300" />
+                      <span>Cheque ROI not extracted</span>
+                    </div>
+                  )}
+                </div>
+                <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 text-[10px] text-slate-500">
+                  Zone extracted from bank template & guideline-suppressed
+                </div>
+              </div>
+
+              {/* Crop 2: Reference Specimen */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50 flex flex-col shadow-2xs">
+                <div className="px-3 py-2 bg-slate-100/90 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                    Bank Record Specimen
+                  </span>
+                  <span className="text-[10px] text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded font-medium border border-purple-200">
+                    CBS Master
+                  </span>
+                </div>
+                <div className="p-3 flex items-center justify-center min-h-[140px] bg-white">
+                  {signatureData.reference_sig_crop_b64 ? (
+                    <img
+                      src={`data:image/png;base64,${signatureData.reference_sig_crop_b64}`}
+                      alt="Reference Specimen Signature"
+                      className="max-h-28 max-w-full object-contain rounded border border-slate-100 shadow-2xs"
+                    />
+                  ) : (
+                    <div className="text-center text-slate-400 text-xs py-4">
+                      <Info className="w-8 h-8 mx-auto mb-1 text-slate-300" />
+                      <span>No customer specimen on file</span>
+                    </div>
+                  )}
+                </div>
+                <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 text-[10px] text-slate-500">
+                  Account holder authorized signature specimen
+                </div>
+              </div>
+
+              {/* Crop 3: Difference Heatmap */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50 flex flex-col shadow-2xs">
+                <div className="px-3 py-2 bg-slate-100/90 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                    Stroke Difference Heatmap
+                  </span>
+                  <span className="text-[10px] text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded font-medium border border-rose-200">
+                    Discrepancy Delta
+                  </span>
+                </div>
+                <div className="p-3 flex items-center justify-center min-h-[140px] bg-white">
+                  {signatureData.diff_heatmap_b64 ? (
+                    <img
+                      src={`data:image/png;base64,${signatureData.diff_heatmap_b64}`}
+                      alt="Signature Stroke Difference Heatmap"
+                      className="max-h-28 max-w-full object-contain rounded border border-slate-100 shadow-2xs"
+                    />
+                  ) : (
+                    <div className="text-center text-slate-400 text-xs py-4">
+                      <Layers className="w-8 h-8 mx-auto mb-1 text-slate-300" />
+                      <span>Heatmap requires reference specimen</span>
+                    </div>
+                  )}
+                </div>
+                <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 text-[10px] text-slate-500">
+                  <span className="text-rose-600 font-semibold">Red/Amber</span> highlights stroke path & pressure deviations
+                </div>
+              </div>
+            </div>
+
+            {/* Metrics Breakdown Grid */}
+            <div className="bg-slate-50/80 rounded-xl p-4 border border-slate-200/70">
+              <div className="flex items-center justify-between mb-3">
+                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                  Multi-Metric Verification Scores
+                </h4>
+                <div className="text-xs font-mono text-slate-600">
+                  Overall Biometric Match:{' '}
+                  <span className="font-bold text-slate-900 text-sm">
+                    {signatureData.similarity_score !== undefined
+                      ? `${(signatureData.similarity_score * 100).toFixed(1)}%`
+                      : 'N/A'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {/* HOG Cosine */}
+                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">HOG Stroke Angle</p>
+                  <p className="text-sm font-bold text-slate-800 mt-0.5">
+                    {signatureData.hog_score !== undefined ? `${(signatureData.hog_score * 100).toFixed(1)}%` : '—'}
+                  </p>
+                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
+                    <div
+                      className="bg-indigo-600 h-1 rounded-full"
+                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.hog_score || 0) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Skeleton Topology */}
+                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Skeleton Topology</p>
+                  <p className="text-sm font-bold text-slate-800 mt-0.5">
+                    {signatureData.skeleton_score !== undefined ? `${(signatureData.skeleton_score * 100).toFixed(1)}%` : '—'}
+                  </p>
+                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
+                    <div
+                      className="bg-purple-600 h-1 rounded-full"
+                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.skeleton_score || 0) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* SSIM Structural */}
+                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">SSIM Structure</p>
+                  <p className="text-sm font-bold text-slate-800 mt-0.5">
+                    {signatureData.ssim_score !== undefined ? `${(signatureData.ssim_score * 100).toFixed(1)}%` : '—'}
+                  </p>
+                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
+                    <div
+                      className="bg-blue-600 h-1 rounded-full"
+                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.ssim_score || 0) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Stroke Width */}
+                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Pen Stroke Width</p>
+                  <p className="text-sm font-bold text-slate-800 mt-0.5">
+                    {signatureData.stroke_width_score !== undefined ? `${(signatureData.stroke_width_score * 100).toFixed(1)}%` : '—'}
+                  </p>
+                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
+                    <div
+                      className="bg-teal-600 h-1 rounded-full"
+                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.stroke_width_score || 0) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* ORB Keypoints */}
+                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">ORB Features</p>
+                  <p className="text-sm font-bold text-slate-800 mt-0.5">
+                    {signatureData.orb_feature_score !== undefined ? `${(signatureData.orb_feature_score * 100).toFixed(1)}%` : '—'}
+                  </p>
+                  <p className="text-[9px] text-slate-400 font-mono">
+                    {signatureData.matched_keypoints || 0} pts
+                  </p>
+                </div>
+
+                {/* Siamese CNN (or Hu Moments fallback) */}
+                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    {signatureData.siamese_score !== undefined && signatureData.siamese_score !== null ? 'Siamese Deep CNN' : 'Hu Moments Shape'}
+                  </p>
+                  <p className="text-sm font-bold text-slate-800 mt-0.5">
+                    {signatureData.siamese_score !== undefined && signatureData.siamese_score !== null
+                      ? `${(signatureData.siamese_score * 100).toFixed(1)}%`
+                      : signatureData.hu_moments_score !== undefined
+                      ? `${(signatureData.hu_moments_score * 100).toFixed(1)}%`
+                      : '—'}
+                  </p>
+                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
+                    <div
+                      className="bg-emerald-600 h-1 rounded-full"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            0,
+                            ((signatureData.siamese_score ?? signatureData.hu_moments_score) || 0) * 100
+                          )
+                        )}%`
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Message Note */}
+              {signatureData.message && (
+                <div className="mt-3 text-xs flex items-center gap-2 text-slate-600">
+                  <Info className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                  <span>{signatureData.message}</span>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
