@@ -79,6 +79,16 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
     }
   };
 
+  const formatBase64Image = (data) => {
+    if (!data || typeof data !== 'string') return '';
+    const trimmed = data.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('data:') || trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    return `data:image/png;base64,${trimmed}`;
+  };
+
   const suspiciousRegions = fraudAnalysis?.suspicious_regions
     ? (typeof fraudAnalysis.suspicious_regions === 'string'
         ? JSON.parse(fraudAnalysis.suspicious_regions)
@@ -698,7 +708,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                   Biometric Signature Verification & Specimen Analysis
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Multi-metric topological, morphological & guideline-suppressed stroke matching
+                  Topological, morphological & guideline-suppressed stroke matching
                 </p>
               </div>
             </div>
@@ -748,7 +758,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                 <div className="p-3 flex items-center justify-center min-h-[140px] bg-white">
                   {signatureData.extracted_sig_crop_b64 ? (
                     <img
-                      src={`data:image/png;base64,${signatureData.extracted_sig_crop_b64}`}
+                      src={formatBase64Image(signatureData.extracted_sig_crop_b64)}
                       alt="Cheque Signature Crop"
                       className="max-h-28 max-w-full object-contain rounded border border-slate-100 shadow-2xs"
                     />
@@ -777,7 +787,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                 <div className="p-3 flex items-center justify-center min-h-[140px] bg-white">
                   {signatureData.reference_sig_crop_b64 ? (
                     <img
-                      src={`data:image/png;base64,${signatureData.reference_sig_crop_b64}`}
+                      src={formatBase64Image(signatureData.reference_sig_crop_b64)}
                       alt="Reference Specimen Signature"
                       className="max-h-28 max-w-full object-contain rounded border border-slate-100 shadow-2xs"
                     />
@@ -806,7 +816,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                 <div className="p-3 flex items-center justify-center min-h-[140px] bg-white">
                   {signatureData.diff_heatmap_b64 ? (
                     <img
-                      src={`data:image/png;base64,${signatureData.diff_heatmap_b64}`}
+                      src={formatBase64Image(signatureData.diff_heatmap_b64)}
                       alt="Signature Stroke Difference Heatmap"
                       className="max-h-28 max-w-full object-contain rounded border border-slate-100 shadow-2xs"
                     />
@@ -823,15 +833,17 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
               </div>
             </div>
 
-            {/* Metrics Breakdown Grid */}
-            <div className="bg-slate-50/80 rounded-xl p-4 border border-slate-200/70">
-              <div className="flex items-center justify-between mb-3">
-                <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
-                  Multi-Metric Verification Scores
-                </h4>
-                <div className="text-xs font-mono text-slate-600">
-                  Overall Biometric Match:{' '}
-                  <span className="font-bold text-slate-900 text-sm">
+            {/* Overall Biometric Match Summary */}
+            <div className="bg-slate-50/80 rounded-xl p-4 border border-slate-200/70 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-purple-100 border border-purple-200 flex items-center justify-center text-purple-700">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div>
+                  <span className="text-xs font-semibold text-slate-700">
+                    Overall Biometric Match:
+                  </span>
+                  <span className="font-bold text-slate-900 text-sm font-mono ml-1.5">
                     {signatureData.similarity_score !== undefined
                       ? `${(signatureData.similarity_score * 100).toFixed(1)}%`
                       : 'N/A'}
@@ -839,106 +851,8 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                {/* HOG Cosine */}
-                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">HOG Stroke Angle</p>
-                  <p className="text-sm font-bold text-slate-800 mt-0.5">
-                    {signatureData.hog_score !== undefined ? `${(signatureData.hog_score * 100).toFixed(1)}%` : '—'}
-                  </p>
-                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
-                    <div
-                      className="bg-indigo-600 h-1 rounded-full"
-                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.hog_score || 0) * 100))}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Skeleton Topology */}
-                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Skeleton Topology</p>
-                  <p className="text-sm font-bold text-slate-800 mt-0.5">
-                    {signatureData.skeleton_score !== undefined ? `${(signatureData.skeleton_score * 100).toFixed(1)}%` : '—'}
-                  </p>
-                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
-                    <div
-                      className="bg-purple-600 h-1 rounded-full"
-                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.skeleton_score || 0) * 100))}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* SSIM Structural */}
-                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">SSIM Structure</p>
-                  <p className="text-sm font-bold text-slate-800 mt-0.5">
-                    {signatureData.ssim_score !== undefined ? `${(signatureData.ssim_score * 100).toFixed(1)}%` : '—'}
-                  </p>
-                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
-                    <div
-                      className="bg-blue-600 h-1 rounded-full"
-                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.ssim_score || 0) * 100))}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Stroke Width */}
-                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Pen Stroke Width</p>
-                  <p className="text-sm font-bold text-slate-800 mt-0.5">
-                    {signatureData.stroke_width_score !== undefined ? `${(signatureData.stroke_width_score * 100).toFixed(1)}%` : '—'}
-                  </p>
-                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
-                    <div
-                      className="bg-teal-600 h-1 rounded-full"
-                      style={{ width: `${Math.min(100, Math.max(0, (signatureData.stroke_width_score || 0) * 100))}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* ORB Keypoints */}
-                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">ORB Features</p>
-                  <p className="text-sm font-bold text-slate-800 mt-0.5">
-                    {signatureData.orb_feature_score !== undefined ? `${(signatureData.orb_feature_score * 100).toFixed(1)}%` : '—'}
-                  </p>
-                  <p className="text-[9px] text-slate-400 font-mono">
-                    {signatureData.matched_keypoints || 0} pts
-                  </p>
-                </div>
-
-                {/* Siamese CNN (or Hu Moments fallback) */}
-                <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    {signatureData.siamese_score !== undefined && signatureData.siamese_score !== null ? 'Siamese Deep CNN' : 'Hu Moments Shape'}
-                  </p>
-                  <p className="text-sm font-bold text-slate-800 mt-0.5">
-                    {signatureData.siamese_score !== undefined && signatureData.siamese_score !== null
-                      ? `${(signatureData.siamese_score * 100).toFixed(1)}%`
-                      : signatureData.hu_moments_score !== undefined
-                      ? `${(signatureData.hu_moments_score * 100).toFixed(1)}%`
-                      : '—'}
-                  </p>
-                  <div className="w-full bg-slate-100 rounded-full h-1 mt-1.5">
-                    <div
-                      className="bg-emerald-600 h-1 rounded-full"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.max(
-                            0,
-                            ((signatureData.siamese_score ?? signatureData.hu_moments_score) || 0) * 100
-                          )
-                        )}%`
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Message Note */}
               {signatureData.message && (
-                <div className="mt-3 text-xs flex items-center gap-2 text-slate-600">
+                <div className="text-xs flex items-center gap-1.5 text-slate-600 bg-white px-3 py-1.5 rounded-lg border border-slate-200/80 shadow-2xs">
                   <Info className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
                   <span>{signatureData.message}</span>
                 </div>

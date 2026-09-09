@@ -48,6 +48,35 @@ class SignatureService:
         self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
         self._siamese_service = None  # Lazy-loaded in Phase 3
 
+    @staticmethod
+    def _load_image(img_input):
+        """Load image from np.ndarray or string path with robust fallback resolution."""
+        if img_input is None:
+            return None
+        if isinstance(img_input, np.ndarray):
+            return img_input
+        if isinstance(img_input, str):
+            clean_path = img_input.strip()
+            if not clean_path:
+                return None
+            img = cv2.imread(clean_path)
+            if img is not None:
+                return img
+            # Try relative to backend dir
+            base_dir = Path(__file__).resolve().parent.parent.parent
+            alt_path = base_dir / clean_path
+            if alt_path.exists():
+                img = cv2.imread(str(alt_path))
+                if img is not None:
+                    return img
+            # Try relative to project root
+            alt_path_root = base_dir.parent / clean_path
+            if alt_path_root.exists():
+                img = cv2.imread(str(alt_path_root))
+                if img is not None:
+                    return img
+        return None
+
     # ------------------------------------------------------------------ #
     # ROI Extraction                                                        #
     # ------------------------------------------------------------------ #
@@ -108,24 +137,48 @@ class SignatureService:
     # Preprocessing                                                         #
     # ------------------------------------------------------------------ #
 
-    def remove_horizontal_guidelines(self, gray: np.ndarray) -> np.ndarray:
+    def isolate_signature_crop(self, img: np.ndarray) -> np.ndarray:
         """
-        Suppress printed horizontal lines (e.g. "Please sign above this line")
-        using morphological horizontal kernel erosion + inpainting.
-        Operates on a grayscale image, returns cleaned grayscale.
+        Isolate the actual handwritten signature strokes from a raw cheque/specimen ROI,
+        removing surrounding margins and printed text like account holder names or
+        'Please sign above' guidelines.
         """
-        # Build a wide horizontal structuring element
-        h_kernel = cv2.getStructuringElement(
-            cv2.MORPH_RECT, (max(30, gray.shape[1] // 5), 1)
-        )
-        # Detect horizontal lines by erosion then dilation
-        detected_lines = cv2.morphologyEx(gray, cv2.MORPH_OPEN, h_kernel, iterations=1)
+        if img is None or img.size == 0:
+            return img
+        h, w = img.shape[:2]
+        if h < 35 or w < 35:
+            return img
 
-        # Inpaint over detected line pixels
-        line_mask = (detected_lines < 200).astype(np.uint8) * 255
-        line_mask = cv2.dilate(line_mask, np.ones((2, 2), np.uint8), iterations=1)
-        cleaned = cv2.inpaint(gray, line_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
-        return cleaned
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img.copy()
+        smooth = cv2.bilateralFilter(gray, 5, 50, 50)
+        _, mask = cv2.threshold(smooth, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return img
+
+        areas = [cv2.contourArea(c) for c in contours]
+        max_a = max(areas) if areas else 0
+        if max_a < 40:
+            return img
+
+        # The signature contour is dominant in area; include connected signature strokes
+        sig_contours = [c for c in contours if cv2.contourArea(c) > max_a * 0.2]
+        if not sig_contours:
+            sig_contours = [contours[np.argmax(areas)]]
+
+        pts = np.concatenate([c.reshape(-1, 2) for c in sig_contours], axis=0)
+        x, y, bw, bh = cv2.boundingRect(pts)
+        pad = 8
+        x1 = max(0, x - pad)
+        y1 = max(0, y - pad)
+        x2 = min(w, x + bw + pad)
+        y2 = min(h, y + bh + pad)
+        if (y2 - y1) >= 20 and (x2 - x1) >= 20:
+            return img[y1:y2, x1:x2]
+        return img
 
     def tight_ink_crop(self, binary: np.ndarray) -> np.ndarray:
         """
@@ -136,7 +189,6 @@ class SignatureService:
         if coords is None:
             return binary
         x, y, w, h = cv2.boundingRect(coords)
-        # Add small padding
         pad = 4
         y1 = max(0, y - pad)
         y2 = min(binary.shape[0], y + h + pad)
@@ -151,32 +203,39 @@ class SignatureService:
         remove_guidelines: bool = True,
     ) -> np.ndarray:
         """
-        Full preprocessing pipeline:
+        Signature preprocessing for multi-metric comparison:
           1. Grayscale conversion
-          2. Horizontal guideline removal
-          3. Gaussian denoising
-          4. Otsu binarization (ink on white)
-          5. Morphological closing (connect broken strokes)
-          6. Tight ink crop
-          7. Resize to fixed target size
+          2. Edge-preserving bilateral smoothing
+          3. Otsu binarization for clean stroke extraction
+          4. Noise speckle elimination
+          5. Aspect-ratio preserving canvas placement
         """
+        if sig_img is None or sig_img.size == 0:
+            return np.zeros(target_size, dtype=np.uint8)
+
         gray = cv2.cvtColor(sig_img, cv2.COLOR_BGR2GRAY) if len(sig_img.shape) == 3 else sig_img.copy()
+        smooth = cv2.bilateralFilter(gray, 5, 50, 50)
+        _, binary = cv2.threshold(smooth, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
-        if remove_guidelines:
-            gray = self.remove_horizontal_guidelines(gray)
-
-        blurred = cv2.GaussianBlur(gray, (3, 3), 0)
-        _, binary = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2, 2))
-        cleaned = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+        cleaned = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
 
         cropped = self.tight_ink_crop(cleaned)
         if cropped.size == 0:
             cropped = cleaned
 
-        resized = cv2.resize(cropped, target_size, interpolation=cv2.INTER_AREA)
-        return resized
+        # Aspect-ratio preserving fit onto normalized canvas
+        h, w = cropped.shape[:2]
+        tw, th = target_size
+        scale = min((tw - 16) / max(w, 1), (th - 16) / max(h, 1))
+        nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+        resized = cv2.resize(cropped, (nw, nh), interpolation=cv2.INTER_AREA)
+
+        canvas = np.zeros((th, tw), dtype=np.uint8)
+        y_off = (th - nh) // 2
+        x_off = (tw - nw) // 2
+        canvas[y_off:y_off+nh, x_off:x_off+nw] = resized
+        return canvas
 
     # ------------------------------------------------------------------ #
     # Scoring Metrics                                                       #
@@ -323,28 +382,31 @@ class SignatureService:
 
     def _make_diff_heatmap(self, proc1: np.ndarray, proc2: np.ndarray) -> str:
         """
-        Create a colorized absolute-difference heatmap between two preprocessed
-        (binary, same-size) signature images and return as base64 data URI.
+        Create a colorized stroke comparison between two preprocessed signatures:
+        - Matching overlapping strokes are highlighted in Emerald Green
+        - Deviations present in the cheque are highlighted in Crimson Red
+        - Missing strokes present only in reference specimen are highlighted in Amber
         """
         try:
-            diff = cv2.absdiff(proc1, proc2).astype(np.float32)
-            diff_norm = cv2.normalize(diff, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-            heatmap = cv2.applyColorMap(diff_norm, cv2.COLORMAP_JET)
-            # Blend with a white background for readability
-            white_bg = np.full_like(heatmap, 255)
-            alpha = (diff_norm / 255.0)[:, :, np.newaxis]
-            blended = (heatmap * alpha + white_bg * (1 - alpha)).astype(np.uint8)
-            return self._to_base64(blended)
-        except Exception:
-            return ""
+            if proc1 is None or proc2 is None or proc1.size == 0 or proc2.size == 0:
+                return ""
+            h, w = proc1.shape[:2]
+            vis = np.full((h, w, 3), 255, dtype=np.uint8)
 
-    def _sig_to_display_b64(self, binary_proc: np.ndarray) -> str:
-        """Convert a binary processed signature image to displayable base64 PNG."""
-        try:
-            # Invert for display (black ink on white)
-            display = cv2.bitwise_not(binary_proc)
-            display_bgr = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
-            return self._to_base64(display_bgr)
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            d1 = cv2.dilate(proc1, k)
+            d2 = cv2.dilate(proc2, k)
+
+            overlap = cv2.bitwise_and(d1, d2)
+            diff1 = cv2.subtract(proc1, d2)
+            diff2 = cv2.subtract(proc2, d1)
+
+            vis[overlap > 50] = [46, 164, 79]   # Emerald Green for matching strokes
+            vis[diff1 > 50] = [50, 50, 225]     # Crimson Red for cheque-only stroke deviations
+            vis[diff2 > 50] = [20, 140, 245]    # Amber for specimen-only missing strokes
+
+            vis = cv2.GaussianBlur(vis, (3, 3), 0.5)
+            return self._to_base64(vis)
         except Exception:
             return ""
 
@@ -386,8 +448,8 @@ class SignatureService:
             extracted_sig_crop_b64, reference_sig_crop_b64, diff_heatmap_b64
         """
         # --- Load images ---
-        curr_img = cv2.imread(current_image_path_or_array) if isinstance(current_image_path_or_array, str) else current_image_path_or_array
-        ref_img  = cv2.imread(reference_image_path_or_array) if isinstance(reference_image_path_or_array, str) else reference_image_path_or_array
+        curr_img = self._load_image(current_image_path_or_array)
+        ref_img  = self._load_image(reference_image_path_or_array)
 
         if curr_img is None:
             return {
@@ -395,10 +457,13 @@ class SignatureService:
                 "message": "Failed to load current cheque image for signature verification"
             }
 
+        # --- Crop to signature ---
+        curr_roi = self.extract_signature_roi_from_template(curr_img, template_key, ocr_fields)
+        curr_sig_crop = self.isolate_signature_crop(curr_roi)
+
         # --- No reference: presence-only check ---
         if ref_img is None:
-            curr_roi = self.extract_signature_roi_from_template(curr_img, template_key, ocr_fields)
-            curr_proc = self.preprocess_signature(curr_roi)
+            curr_proc = self.preprocess_signature(curr_sig_crop)
             pixel_density = float(np.sum(curr_proc > 0)) / max(curr_proc.size, 1)
             has_sig = pixel_density > 0.02
 
@@ -409,7 +474,7 @@ class SignatureService:
                 "confidence":               0.70,
                 "decision":                 "match" if has_sig else "missing_signature",
                 "message":                  "Signature detected (no reference specimen on file)" if has_sig else "Signature missing or blank",
-                "extracted_sig_crop_b64":   self._sig_to_display_b64(curr_proc),
+                "extracted_sig_crop_b64":   self._to_base64(curr_sig_crop),
                 "reference_sig_crop_b64":   "",
                 "diff_heatmap_b64":         "",
                 "ssim_score": 0.0, "orb_feature_score": 0.0, "hu_moments_score": 0.0,
@@ -418,9 +483,9 @@ class SignatureService:
             }
 
         # --- Both images available ---
-        curr_roi  = self.extract_signature_roi_from_template(curr_img, template_key, ocr_fields)
-        curr_proc = self.preprocess_signature(curr_roi)
-        ref_proc  = self.preprocess_signature(ref_img)
+        ref_sig_crop = self.isolate_signature_crop(ref_img)
+        curr_proc = self.preprocess_signature(curr_sig_crop)
+        ref_proc  = self.preprocess_signature(ref_sig_crop)
 
         # --- Compute all metrics ---
         ssim_score              = self.compute_ssim_score(curr_proc, ref_proc)
@@ -469,8 +534,8 @@ class SignatureService:
             message  = "FORGERY WARNING - Signature does not match account holder specimen"
 
         # --- Build visualization artifacts ---
-        extracted_b64  = self._sig_to_display_b64(curr_proc)
-        reference_b64  = self._sig_to_display_b64(ref_proc)
+        extracted_b64  = self._to_base64(curr_sig_crop)
+        reference_b64  = self._to_base64(ref_sig_crop)
         heatmap_b64    = self._make_diff_heatmap(curr_proc, ref_proc)
 
         return {
