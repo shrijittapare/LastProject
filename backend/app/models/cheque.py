@@ -1,5 +1,6 @@
 from sqlalchemy import Column, Integer, String, DateTime, Float, Text, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
+from sqlalchemy.dialects.mysql import LONGTEXT
 from datetime import datetime
 from .database import Base
 
@@ -50,11 +51,11 @@ class FraudAnalysis(Base):
     cheque_id = Column(Integer, ForeignKey("cheques.id"), nullable=False)
     fraud_score = Column(Float, nullable=False)  # 0-100
     risk_level = Column(String(20), nullable=False)  # low, medium, high
-    suspicious_regions = Column(Text)  # JSON string of suspicious regions
+    suspicious_regions = Column(Text().with_variant(LONGTEXT, "mysql"))  # JSON string of suspicious regions
     decision = Column(String(20), nullable=False)  # approve, reject, flag
     signature_similarity = Column(Float, nullable=True)
     ela_score = Column(Float, nullable=True)
-    forensic_details = Column(Text, nullable=True)  # Detailed JSON of all sub-analyses
+    forensic_details = Column(Text().with_variant(LONGTEXT, "mysql"), nullable=True)  # Detailed JSON of all sub-analyses
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # Relationships

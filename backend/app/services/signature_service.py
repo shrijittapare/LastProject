@@ -463,14 +463,28 @@ class SignatureService:
 
         # --- No reference: presence-only check ---
         if ref_img is None:
+            # Check OCR field detection first if provided
+            ocr_sig_detected = None
+            if ocr_fields:
+                if isinstance(ocr_fields.get("signature_roi"), dict):
+                    ocr_sig_detected = ocr_fields["signature_roi"].get("detected")
+                elif isinstance(ocr_fields.get("field_details", {}).get("signature"), dict):
+                    ocr_sig_detected = ocr_fields["field_details"]["signature"].get("detected")
+
             curr_proc = self.preprocess_signature(curr_sig_crop)
             pixel_density = float(np.sum(curr_proc > 0)) / max(curr_proc.size, 1)
-            has_sig = pixel_density > 0.02
+
+            # Threshold: > 0.055 density needed to distinguish genuine handwriting from printed guidelines/text
+            has_sig = pixel_density > 0.055
+            if ocr_sig_detected is False:
+                has_sig = False
+            elif ocr_sig_detected is True and pixel_density > 0.025:
+                has_sig = True
 
             return {
                 "has_signature":            bool(has_sig),
                 "pixel_density":            round(pixel_density, 4),
-                "similarity_score":         0.85 if has_sig else 0.1,
+                "similarity_score":         0.85 if has_sig else 0.0,
                 "confidence":               0.70,
                 "decision":                 "match" if has_sig else "missing_signature",
                 "message":                  "Signature detected (no reference specimen on file)" if has_sig else "Signature missing or blank",

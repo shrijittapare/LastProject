@@ -52,7 +52,7 @@ def migrate_database():
         needed_fraud_cols = {
             'signature_similarity': 'FLOAT',
             'ela_score': 'FLOAT',
-            'forensic_details': 'TEXT'
+            'forensic_details': 'LONGTEXT'
         }
         with engine.connect() as conn:
             for col_name, col_type in needed_fraud_cols.items():
@@ -63,6 +63,12 @@ def migrate_database():
                         conn.commit()
                     except Exception as e:
                         print(f"Notice: {e}")
+                elif col_name == 'forensic_details':
+                    try:
+                        conn.execute(text("ALTER TABLE fraud_analysis MODIFY COLUMN forensic_details LONGTEXT"))
+                        conn.commit()
+                    except Exception as e:
+                        pass
 
     print("\nDatabase migration completed successfully!")
 

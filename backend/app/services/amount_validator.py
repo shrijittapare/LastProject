@@ -143,6 +143,12 @@ class AmountValidator:
 
         return expanded_tokens
 
+    DISCLAIMER_PHRASES = [
+        'valid upto', 'valid for', 'valio', 'valioupto', 'non-home', 'non home',
+        'non-cash', 'non cash', 'transaction only', 'branch for', 'branoh',
+        'payable at par', 'multi-city', 'multicity', 'please sign above'
+    ]
+
     @classmethod
     def words_to_number(cls, text: str) -> Optional[float]:
         """
@@ -153,6 +159,11 @@ class AmountValidator:
         if not text:
             return None
 
+        lower_raw = text.lower()
+        # Reject printed bank disclaimers (e.g. "VALID UPTO 10 LACS AT NON-HOME BRANCH...")
+        if any(dp in lower_raw for dp in cls.DISCLAIMER_PHRASES):
+            return None
+
         # Clean string and expand concatenated tokens
         raw_tokens = cls._split_concatenated_tokens(text)
         if not raw_tokens:
@@ -160,9 +171,18 @@ class AmountValidator:
 
         # Apply fuzzy typo correction
         tokens = []
+        unknown_count = 0
         for t in raw_tokens:
             corrected = cls._fuzzy_correct_token(t)
-            tokens.append(corrected if corrected else t)
+            if corrected:
+                tokens.append(corrected)
+            else:
+                tokens.append(t)
+                unknown_count += 1
+
+        # If too many unrecognized tokens, reject (avoid extracting random text as amount)
+        if len(tokens) > 0 and (unknown_count / len(tokens)) > 0.35:
+            return None
 
         current_value = 0
         total_value = 0
@@ -296,7 +316,7 @@ class AmountValidator:
         # If both are missing
         if figure_val is None and words_val is None:
             result["status"] = "missing_both"
-            result["fraud_penalty"] = 15.0
+            result["fraud_penalty"] = 35.0
             result["message"] = "Neither numerical amount nor amount in words could be detected"
             return result
 

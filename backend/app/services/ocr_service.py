@@ -677,7 +677,7 @@ class OCRService:
             p = re.sub(r'([a-z])([A-Z])', r'\1 \2', p_str)
             p = re.sub(r'(?i)^\s*(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay\.?le|pay\.?|a/c\s+payee\s+only|a/c\s+payee|account\s+payee|या\s+धारक\s+को|धारक\s+को|अदा\s+करें)\s*', '', p)
             p = re.sub(r'(?i)\s*(?:or\s+bearer|bearer|rupees|rs\.?|₹|sum\s+of|\/\-|\*).*$', '', p)
-            p = re.sub(r'(?i)\b(?:pay\.?le|pay\.?|only|bearer|ya\s+dharak|dhaarak|keval|non-negotiable|dommyyyy|ddmmyyyy|xxxxxsreex)\b', '', p)
+            p = re.sub(r'(?i)\b(?:pay\.?le|pay\.?|only|bearer|or\s*bearer|rupees?|pees|rs\.?|inr|ya\s+dharak|dhaarak|keval|non-negotiable|dommyyyy|ddmmyyyy|xxxxxsreex)\b', '', p)
             p = re.sub(r'[^a-zA-Z0-9\s.,&/\'-]', '', p).strip()
             p = " ".join(p.split())
             if not p or len(p) < 2:
@@ -695,12 +695,26 @@ class OCRService:
                 return None
 
             # Disqualify if it contains amount words
-            num_words = {'thousand', 'hundred', 'lakh', 'lacs', 'crore', 'million', 'rupees', 'rupee', 'only'}
+            num_words = {'thousand', 'hundred', 'lakh', 'lacs', 'crore', 'million', 'rupees', 'rupee', 'pees', 'only'}
             if any(w in num_words for w in p_words):
                 return None
 
-            if p.lower() in ['pay', 'only', 'bearer', 'to', 'the', 'order', 'self']:
-                return p if p.lower() == 'self' else None
+            disallowed_payees = {
+                'pay', 'only', 'bearer', 'to', 'the', 'order', 'self', 'or', 'or bearer',
+                'orbearer', 'or/bearer', 'a/c payee', 'ac payee', 'holder', 'valid', 'rupees',
+                'rupee', 'pees', 'rupes', 'rs', 'branch', 'non-home', 'non home', 'non cash',
+                'transaction only', 'please sign above'
+            }
+            clean_str = p.lower().strip()
+            clean_compact = clean_str.replace(" ", "").replace("/", "").replace("-", "")
+            if clean_str in disallowed_payees or clean_compact in {'orbearer', 'acpayee', 'or', 'bearer', 'pay', 'only', 'or/bearer', 'pees', 'rupees'}:
+                return 'Self' if clean_str == 'self' else None
+
+            if any(term in clean_str for term in ['rupee', 'rupes', 'pees', 'bearer', 'valio', 'valid upto', 'branoh']):
+                return None
+
+            if len(clean_str) <= 2 and clean_str != 'self':
+                return None
 
             return p
 
@@ -757,7 +771,7 @@ class OCRService:
         # Contextual Text-Window Extraction: Text between "PAY" and "RUPEES" (MUST have PAY anchor!)
         if not payee_val or len(payee_val) < 2:
             pre_rupees_match = re.search(
-                r'(?i)(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay|a/c\s+payee\s+only|a/c\s+payee)\s+([A-Za-z0-9\s.,&/\'-]{2,50}?)(?:\s*(?:or\s+bearer|rupees|the\s+sum\s+of|sum\s+of|\/\-|$))',
+                r'(?i)(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay|a/c\s+payee\s+only|a/c\s+payee)\s+([A-Za-z0-9\s.,&/\'-]{2,50}?)(?:\s*(?:or\s*bearer|orbearer|or|bearer|rupees|the\s+sum\s+of|sum\s+of|\/\-|$))',
                 full_text
             )
             if pre_rupees_match:
@@ -801,8 +815,8 @@ class OCRService:
             if not w_str:
                 return None
             w = re.sub(r'([a-z])([A-Z])', r'\1 \2', w_str)
-            # Remove bank boilerplate clauses
-            w = re.sub(r'(?i)\b(?:valid\s*(?:upto|pto|for)?\s*\d*\s*(?:lacs|lakhs|rs\.?)?.*|at\s+non\s+home\s+branch|non\s+home\s+branch|savings\s+a/?c|current\s+a/?c|sb\s+account|payable\s+at\s+par|multi\s*city\s*cheque?|prefix\b.*)\b', '', w)
+            # Remove bank boilerplate clauses (including OCR typos like VALIOUPTO, BRANOH, etc.)
+            w = re.sub(r'(?i)\b(?:vali[do0]\w*.*|at\s+non\s+home.*|non[\s-]*home.*|non[\s-]*cash.*|bran[co]h\w*.*|transaction\s*only.*|savings\s+a/?c.*|current\s+a/?c.*|sb\s+account.*|payable\s+at\s+par.*|multi\s*city\s*cheque?.*|prefix\b.*)\b', '', w)
             w = re.sub(r'(?i)^\s*(?:rupees|rupee|the\s+sum\s+of|sum\s+of|pay)\s*', '', w)
             w = re.sub(r'(?i)\s*(?:only|\/\-|\/=|bearer).*$', '', w)
             w = re.sub(r'[^a-zA-Z\s]', ' ', w).strip()

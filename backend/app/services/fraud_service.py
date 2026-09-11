@@ -175,7 +175,7 @@ class FraudService:
                 "severity": "medium"
             })
         elif sig_verdict == "missing_signature":
-            fraud_score += 30.0
+            fraud_score += 45.0
             suspicious_regions.append({
                 "type": "missing_signature",
                 "description": "Cheque is unsigned or signature region is blank",
@@ -232,17 +232,26 @@ class FraudService:
         has_amount = bool(extracted_fields.get("amount_figures") or extracted_fields.get("amount"))
         has_words = bool(extracted_fields.get("amount_words"))
 
+        is_blank_cheque = False
         if not has_payee and not has_amount and not has_words:
             # Completely blank cheque (high risk of unauthorized alteration or pre-signed blank leaf)
-            fraud_score += 35.0
+            fraud_score += 50.0
+            is_blank_cheque = True
             suspicious_regions.append({
                 "type": "blank_cheque",
-                "description": "BLANK CHEQUE WARNING: Payee, amount in figures, and amount in words are all blank",
+                "description": "BLANK CHEQUE DETECTED: Payee, amount in figures, and amount in words are all missing/blank",
+                "severity": "high"
+            })
+        elif not has_amount and not has_words:
+            fraud_score += 35.0
+            suspicious_regions.append({
+                "type": "missing_amount",
+                "description": "INCOMPLETE CHEQUE: Cheque has no amount in figures or words",
                 "severity": "high"
             })
         elif not has_payee:
             # Payee missing while amount is present
-            fraud_score += 20.0
+            fraud_score += 25.0
             suspicious_regions.append({
                 "type": "missing_payee",
                 "description": "Payee name is blank on a filled cheque",
@@ -250,7 +259,7 @@ class FraudService:
             })
 
         if not extracted_fields.get("date"):
-            fraud_score += 10.0
+            fraud_score += 15.0
             suspicious_regions.append({
                 "type": "missing_date",
                 "description": "Cheque issue date could not be extracted",
@@ -260,17 +269,28 @@ class FraudService:
         # -------------------------------------------------------------
         # FINAL SCORE & DECISION COMPUTATION
         # -------------------------------------------------------------
-        fraud_score = min(100.0, max(0.0, round(fraud_score, 2)))
-
-        if fraud_score < 30.0:
-            risk_level = "low"
-            decision = "approve"
-        elif fraud_score < 60.0:
-            risk_level = "medium"
-            decision = "flag"
-        else:
+        # Mandatory CTS-2010 Clearance Rule:
+        # A cheque CANNOT be approved if:
+        # 1. Unsigned / Missing signature
+        # 2. Both numerical and words amounts are missing
+        # 3. It is a blank / unfilled cheque leaf
+        if sig_verdict == "missing_signature" or is_blank_cheque or (not has_amount and not has_words):
+            fraud_score = max(fraud_score, 80.0)
             risk_level = "high"
             decision = "reject"
+        else:
+            fraud_score = min(100.0, max(0.0, round(fraud_score, 2)))
+            if fraud_score < 30.0:
+                risk_level = "low"
+                decision = "approve"
+            elif fraud_score < 60.0:
+                risk_level = "medium"
+                decision = "flag"
+            else:
+                risk_level = "high"
+                decision = "reject"
+
+        fraud_score = min(100.0, max(0.0, round(fraud_score, 2)))
 
         # Forensic metadata dictionary
         forensic_details = {
