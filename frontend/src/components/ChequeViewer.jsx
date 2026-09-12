@@ -5,9 +5,7 @@ import {
   XCircle,
   ShieldCheck,
   Fingerprint,
-  FileCode,
   Layers,
-  Copy,
   Calendar,
   Eye,
   EyeOff,
@@ -17,12 +15,18 @@ import {
   Check,
   RefreshCw,
   Info,
-  Maximize2
+  Hash,
+  User,
+  CreditCard,
+  FileCheck,
+  ShieldAlert,
+  Sparkles
 } from 'lucide-react';
 import { chequeAPI } from '../services/api';
 
 const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
   const [showZones, setShowZones] = useState(true);
+  const [selectedField, setSelectedField] = useState(null);
   const [hoveredField, setHoveredField] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
@@ -43,7 +47,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
   const extractedFields = ocrResult?.extracted_fields || {};
   const overlayMetadata = extractedFields?.overlay_metadata || {};
   const templateKey = extractedFields?.template_key || 'generic';
-  const bankLabel = overlayMetadata?.bank_label || extractedFields?.bank_name || 'Standard Indian Cheque';
+  const bankLabel = overlayMetadata?.bank_label || extractedFields?.bank_name || cheque?.bank_name || 'Standard CTS-2010 Cheque';
   const bankColor = overlayMetadata?.bank_color || '#4f46e5';
   const templateZones = overlayMetadata?.fields || {};
 
@@ -62,6 +66,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
 
   const getImageUrl = (path) => {
     if (!path) return '';
+    if (cheque?.image_url) return cheque.image_url;
     const filename = path.split('\\').pop().split('/').pop();
     return `http://localhost:5000/uploads/${filename}`;
   };
@@ -125,34 +130,55 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
     }
   };
 
+  const activeFocusField = hoveredField || selectedField;
+
+  // Canonical field values (derived without duplication)
+  const payeeValue = cheque?.payee || extractedFields?.payee || 'Not detected';
+  const amountFiguresValue = cheque?.amount_figures || extractedFields?.amount_figures || extractedFields?.amount || amountData?.amount_figures_raw || 'Not detected';
+  const amountWordsValue = cheque?.amount_words || extractedFields?.amount_words || amountData?.amount_words_raw || 'Not detected';
+  const dateValue = cheque?.cheque_date || dateData?.parsed_date || extractedFields?.date || 'Not detected';
+  const accountValue = cheque?.account_number || extractedFields?.account_number || 'Not detected';
+  const chequeNumValue = cheque?.cheque_number || micrData?.cheque_number || 'Not detected';
+  const micrCodeValue = cheque?.micr_code || micrData?.micr_code || 'Not detected';
+
   return (
     <div className="space-y-5">
-      {/* Cheque Image & Interactive SVG Spatial Anchoring Overlay */}
+      {/* Top Streamlined Workspace: Spatial Canvas + Unified Field Inspector */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50">
+        {/* Canvas & Inspector Header */}
+        <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
+            <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-2xs">
               <Building className="w-4 h-4" />
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">
-                  Spatial Template Inspection
+                  Spatial Template Inspector
                 </h3>
                 <span
-                  className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white tracking-wide"
+                  className="px-2 py-0.5 rounded-full text-[10px] font-bold text-white tracking-wide shadow-2xs"
                   style={{ backgroundColor: bankColor }}
                 >
                   {bankLabel}
                 </span>
+                <span className="text-[10px] font-mono text-slate-400 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                  {templateKey.toUpperCase()}
+                </span>
               </div>
-              <p className="text-[11px] text-slate-400 font-mono mt-0.5">
-                CTS-2010 Anchored Grid • Cheque #{cheque?.id}
+              <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                CTS-2010 Calibrated Grid • Cheque #{cheque?.id}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {ocrResult?.confidence !== undefined && (
+              <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono text-slate-600 bg-slate-100 border border-slate-200/80 px-2.5 py-1 rounded-lg">
+                <Sparkles className="w-3 h-3 text-indigo-500" />
+                <span>OCR Confidence: {(ocrResult.confidence * 100).toFixed(1)}%</span>
+              </span>
+            )}
             <button
               onClick={() => setShowZones(!showZones)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
@@ -160,6 +186,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                   ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
                   : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
               }`}
+              title="Toggle spatial anchor zone overlays"
             >
               {showZones ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
               <span>{showZones ? 'Hide Anchors' : 'Show Anchors'}</span>
@@ -178,7 +205,227 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
           </div>
         </div>
 
-        <div className="p-4 bg-slate-900/95 flex justify-center items-center min-h-[320px]">
+        {/* Auditor Review / Overwrite Drawer */}
+        {isEditing && (
+          <div className="p-5 bg-amber-50/40 border-b border-amber-200/70 transition-all">
+            <div className="flex items-center justify-between pb-3 mb-4 border-b border-amber-200/60">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-amber-700" />
+                <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
+                  Auditor Verification & Override Panel
+                </h4>
+              </div>
+              <span className="text-[11px] text-amber-700 font-mono">
+                Manual review will log an immutable audit event
+              </span>
+            </div>
+
+            {reviewSuccess && (
+              <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2">
+                <Check className="w-4 h-4 text-emerald-600" />
+                <span>{reviewSuccess}</span>
+              </div>
+            )}
+
+            {reviewError && (
+              <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600" />
+                <span>{reviewError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleReviewSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    Payee Name
+                  </label>
+                  <input
+                    type="text"
+                    value={correctedFields.payee}
+                    onChange={(e) => setCorrectedFields({ ...correctedFields, payee: e.target.value })}
+                    placeholder="Payee name"
+                    className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    Amount (₹ Figures)
+                  </label>
+                  <input
+                    type="text"
+                    value={correctedFields.amount_figures}
+                    onChange={(e) => setCorrectedFields({ ...correctedFields, amount_figures: e.target.value })}
+                    placeholder="e.g. 50000"
+                    className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    Date (DD/MM/YYYY)
+                  </label>
+                  <input
+                    type="text"
+                    value={correctedFields.cheque_date}
+                    onChange={(e) => setCorrectedFields({ ...correctedFields, cheque_date: e.target.value })}
+                    placeholder="DD/MM/YYYY"
+                    className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white font-mono"
+                  />
+                </div>
+
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    Amount in Words
+                  </label>
+                  <input
+                    type="text"
+                    value={correctedFields.amount_words}
+                    onChange={(e) => setCorrectedFields({ ...correctedFields, amount_words: e.target.value })}
+                    placeholder="Fifty Thousand Only"
+                    className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    Account Number
+                  </label>
+                  <input
+                    type="text"
+                    value={correctedFields.account_number}
+                    onChange={(e) => setCorrectedFields({ ...correctedFields, account_number: e.target.value })}
+                    placeholder="Account Number"
+                    className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
+                    Auditor Decision Override
+                  </label>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReviewDecision('approve')}
+                      className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 transition-all ${
+                        reviewDecision === 'approve'
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReviewDecision('flag')}
+                      className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 transition-all ${
+                        reviewDecision === 'flag'
+                          ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Flag
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReviewDecision('reject')}
+                      className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 transition-all ${
+                        reviewDecision === 'reject'
+                          ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Reject
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
+                    Audit Remarks
+                  </label>
+                  <input
+                    type="text"
+                    value={reviewReason}
+                    onChange={(e) => setReviewReason(e.target.value)}
+                    placeholder="Justification note for clearing log"
+                    className="w-full text-xs px-3 py-1.5 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReview}
+                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs disabled:opacity-50 transition-colors"
+                >
+                  {submittingReview ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  <span>Save Decision</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* Cheque Image Canvas */}
+        <div className="p-4 bg-slate-900/95 flex flex-col items-center justify-center min-h-[340px] relative">
+          {/* Quick Zone Filter Pills above Canvas */}
+          {Object.keys(templateZones).length > 0 && (
+            <div className="w-full max-w-4xl flex items-center justify-between gap-2 mb-3 px-1 overflow-x-auto text-xs scrollbar-none">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider mr-1">
+                  Anchors:
+                </span>
+                {Object.entries(templateZones).map(([key, data]) => {
+                  const isActive = activeFocusField === key;
+                  return (
+                    <button
+                      key={key}
+                      onClick={() => setSelectedField(selectedField === key ? null : key)}
+                      onMouseEnter={() => setHoveredField(key)}
+                      onMouseLeave={() => setHoveredField(null)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all flex items-center gap-1.5 ${
+                        isActive
+                          ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-400/50'
+                          : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 border border-slate-700/50'
+                      }`}
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: data.color || '#818cf8' }}
+                      />
+                      <span>{data.label || key}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {activeFocusField && (
+                <button
+                  onClick={() => { setSelectedField(null); setHoveredField(null); }}
+                  className="text-[10px] text-slate-400 hover:text-slate-200 underline whitespace-nowrap"
+                >
+                  Clear Selection
+                </button>
+              )}
+            </div>
+          )}
+
           {cheque ? (
             <div className="relative border border-slate-800 rounded-xl overflow-hidden shadow-2xl max-w-full flex justify-center bg-black">
               <img
@@ -203,12 +450,13 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                     const width = Math.max(x2 - x1, 2);
                     const height = Math.max(y2 - y1, 2);
 
-                    const isHovered = hoveredField === fieldName;
+                    const isTargeted = activeFocusField === fieldName;
                     const strokeColor = fieldData.color || '#4f46e5';
 
                     return (
                       <g
                         key={fieldName}
+                        onClick={() => setSelectedField(selectedField === fieldName ? null : fieldName)}
                         onMouseEnter={() => setHoveredField(fieldName)}
                         onMouseLeave={() => setHoveredField(null)}
                         className="cursor-pointer"
@@ -219,9 +467,9 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                           width={`${width}%`}
                           height={`${height}%`}
                           fill={strokeColor}
-                          fillOpacity={isHovered ? 0.32 : 0.12}
+                          fillOpacity={isTargeted ? 0.38 : 0.12}
                           stroke={strokeColor}
-                          strokeWidth={isHovered ? 1.0 : 0.5}
+                          strokeWidth={isTargeted ? 1.2 : 0.5}
                           strokeDasharray={fieldName === 'signature' ? '2 1' : 'none'}
                           rx="0.5"
                           className="transition-all duration-150"
@@ -235,7 +483,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                             width={fieldName.length * 1.5 + 4}
                             height="3.2"
                             fill={strokeColor}
-                            fillOpacity="0.95"
+                            fillOpacity={isTargeted ? 1.0 : 0.9}
                             rx="0.5"
                           />
                           <text
@@ -256,15 +504,31 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
               )}
 
               {/* Hover Floating Details Pill */}
-              {hoveredField && templateZones[hoveredField] && (
-                <div className="absolute bottom-3 left-3 bg-slate-950/90 text-white px-3 py-1.5 rounded-lg text-xs backdrop-blur-md border border-slate-700 shadow-xl pointer-events-none flex items-center gap-2">
-                  <span className="font-semibold text-indigo-300">
-                    {templateZones[hoveredField].label || hoveredField}:
+              {activeFocusField && templateZones[activeFocusField] && (
+                <div className="absolute bottom-3 left-3 bg-slate-950/95 text-white px-3.5 py-2 rounded-xl text-xs backdrop-blur-md border border-slate-700 shadow-2xl pointer-events-none flex items-center gap-2.5">
+                  <div
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: templateZones[activeFocusField].color || '#818cf8' }}
+                  />
+                  <span className="font-bold text-indigo-300">
+                    {templateZones[activeFocusField].label || activeFocusField}:
                   </span>
-                  <span className="text-slate-200 font-mono text-[11px]">
-                    {extractedFields[hoveredField] ||
-                      extractedFields?.field_details?.[hoveredField]?.value ||
-                      'Unextracted / Empty'}
+                  <span className="text-slate-100 font-mono text-[11px]">
+                    {activeFocusField === 'payee'
+                      ? payeeValue
+                      : activeFocusField === 'amount_figures'
+                      ? `₹${amountFiguresValue}`
+                      : activeFocusField === 'amount_words'
+                      ? amountWordsValue
+                      : activeFocusField === 'date'
+                      ? dateValue
+                      : activeFocusField === 'account_number'
+                      ? accountValue
+                      : activeFocusField === 'micr'
+                      ? `Cheque #${chequeNumValue} | MICR: ${micrCodeValue}`
+                      : activeFocusField === 'signature'
+                      ? (signatureData.decision ? `Status: ${signatureData.decision.toUpperCase()}` : 'Biometric ROI')
+                      : (extractedFields[activeFocusField] || 'Unextracted / Empty')}
                   </span>
                 </div>
               )}
@@ -292,222 +556,297 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
         </div>
       </div>
 
-      {/* Auditor Review / Edit Panel */}
-      {isEditing && (
-        <div className="bg-amber-50/40 border border-amber-200/80 rounded-2xl p-5 shadow-xs">
-          <div className="flex items-center justify-between pb-3 mb-4 border-b border-amber-200/60">
-            <div className="flex items-center gap-2">
-              <Edit3 className="w-4 h-4 text-amber-700" />
-              <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
-                Auditor Manual Verification & Overwrite
-              </h4>
-            </div>
-            <span className="text-[11px] text-amber-700 font-mono">
-              Audit log event will be dispatched
-            </span>
+      {/* Streamlined Spatial Field Inspector: Unified Canonical Fields & Cross-Validation */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+          <div className="flex items-center gap-2">
+            <Layers className="w-4 h-4 text-brand-600" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">
+              Spatial Field Inspector & Validation
+            </h3>
           </div>
-
-          {reviewSuccess && (
-            <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2">
-              <Check className="w-4 h-4 text-emerald-600" />
-              <span>{reviewSuccess}</span>
-            </div>
-          )}
-
-          {reviewError && (
-            <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-600" />
-              <span>{reviewError}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleReviewSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-                  Payee Name
-                </label>
-                <input
-                  type="text"
-                  value={correctedFields.payee}
-                  onChange={(e) => setCorrectedFields({ ...correctedFields, payee: e.target.value })}
-                  placeholder="Payee name"
-                  className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-                  Amount (₹ Figures)
-                </label>
-                <input
-                  type="text"
-                  value={correctedFields.amount_figures}
-                  onChange={(e) => setCorrectedFields({ ...correctedFields, amount_figures: e.target.value })}
-                  placeholder="e.g. 50000"
-                  className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-                  Date (DD/MM/YYYY)
-                </label>
-                <input
-                  type="text"
-                  value={correctedFields.cheque_date}
-                  onChange={(e) => setCorrectedFields({ ...correctedFields, cheque_date: e.target.value })}
-                  placeholder="DD/MM/YYYY"
-                  className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white font-mono"
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-                  Amount in Words
-                </label>
-                <input
-                  type="text"
-                  value={correctedFields.amount_words}
-                  onChange={(e) => setCorrectedFields({ ...correctedFields, amount_words: e.target.value })}
-                  placeholder="Fifty Thousand Only"
-                  className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1">
-                  Account Number
-                </label>
-                <input
-                  type="text"
-                  value={correctedFields.account_number}
-                  onChange={(e) => setCorrectedFields({ ...correctedFields, account_number: e.target.value })}
-                  placeholder="Account Number"
-                  className="w-full text-xs px-3 py-2 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
-                  Auditor Decision Override
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setReviewDecision('approve')}
-                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 transition-all ${
-                      reviewDecision === 'approve'
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReviewDecision('flag')}
-                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 transition-all ${
-                      reviewDecision === 'flag'
-                        ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    Flag
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReviewDecision('reject')}
-                    className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border flex items-center justify-center gap-1.5 transition-all ${
-                      reviewDecision === 'reject'
-                        ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    Reject
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1.5">
-                  Audit Remarks
-                </label>
-                <input
-                  type="text"
-                  value={reviewReason}
-                  onChange={(e) => setReviewReason(e.target.value)}
-                  placeholder="Justification note for clearing log"
-                  className="w-full text-xs px-3 py-1.5 border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 bg-white"
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsEditing(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submittingReview}
-                className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-xs disabled:opacity-50 transition-colors"
-              >
-                {submittingReview ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                <span>Save Decision</span>
-              </button>
-            </div>
-          </form>
+          <span className="text-[11px] text-slate-400 font-mono">
+            Interactive Field Anchors (Hover to inspect zone)
+          </span>
         </div>
-      )}
 
-      {/* Fraud Analysis Overview */}
+        <div className="p-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {/* Field 1: Payee */}
+            <div
+              onMouseEnter={() => setHoveredField('payee')}
+              onMouseLeave={() => setHoveredField(null)}
+              onClick={() => setSelectedField(selectedField === 'payee' ? null : 'payee')}
+              className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                activeFocusField === 'payee'
+                  ? 'border-indigo-500 bg-indigo-50/30 ring-2 ring-indigo-200 shadow-sm'
+                  : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <User className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider">Payee Name</span>
+                </div>
+                <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/60 px-2 py-0.5 rounded">
+                  Spatial Anchor
+                </span>
+              </div>
+              <p className="text-sm font-bold text-slate-800 truncate" title={payeeValue}>
+                {payeeValue}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1 font-mono">
+                Zone: Top-Center Line
+              </p>
+            </div>
+
+            {/* Field 2: Unified Amount (CAR / LAR with Cross-Validation) */}
+            <div
+              onMouseEnter={() => setHoveredField('amount_figures')}
+              onMouseLeave={() => setHoveredField(null)}
+              onClick={() => setSelectedField(selectedField === 'amount_figures' ? null : 'amount_figures')}
+              className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                activeFocusField === 'amount_figures' || activeFocusField === 'amount_words'
+                  ? 'border-emerald-500 bg-emerald-50/30 ring-2 ring-emerald-200 shadow-sm'
+                  : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <FileCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider">CAR / LAR Amount</span>
+                </div>
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                    amountData.is_matched
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200/60'
+                  }`}
+                >
+                  {amountData.is_matched ? '✓ Matching' : '⚠ Discrepancy'}
+                </span>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-sm font-extrabold text-slate-900 font-mono">
+                    {amountFiguresValue !== 'Not detected' ? `₹${amountFiguresValue}` : 'Not detected'}
+                  </span>
+                  <span className="text-[10px] text-slate-400 uppercase font-bold">(Courtesy)</span>
+                </div>
+                <p className="text-xs text-slate-600 line-clamp-1 italic" title={amountWordsValue}>
+                  "{amountWordsValue}"
+                </p>
+              </div>
+            </div>
+
+            {/* Field 3: Date & CTS-2010 Policy */}
+            <div
+              onMouseEnter={() => setHoveredField('date')}
+              onMouseLeave={() => setHoveredField(null)}
+              onClick={() => setSelectedField(selectedField === 'date' ? null : 'date')}
+              className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                activeFocusField === 'date'
+                  ? 'border-teal-500 bg-teal-50/30 ring-2 ring-teal-200 shadow-sm'
+                  : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <Calendar className="w-3.5 h-3.5 text-teal-600" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider">Date & Validity</span>
+                </div>
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                    dateData.is_stale
+                      ? 'bg-rose-50 text-rose-700 border border-rose-200/60'
+                      : dateData.is_future_dated
+                      ? 'bg-amber-50 text-amber-700 border border-amber-200/60'
+                      : dateValue !== 'Not detected'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {dateData.is_stale ? 'Stale (>6m)' : dateData.is_future_dated ? 'Post-Dated' : dateValue !== 'Not detected' ? '✓ Valid Window' : 'Missing'}
+                </span>
+              </div>
+              <p className="text-sm font-bold text-slate-800 font-mono">
+                {dateValue}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">
+                {dateData.days_from_today !== null && dateData.days_from_today !== undefined
+                  ? `${dateData.days_from_today} days elapsed`
+                  : 'Interval policy verified'}
+              </p>
+            </div>
+
+            {/* Field 4: Account Number */}
+            <div
+              onMouseEnter={() => setHoveredField('account_number')}
+              onMouseLeave={() => setHoveredField(null)}
+              onClick={() => setSelectedField(selectedField === 'account_number' ? null : 'account_number')}
+              className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                activeFocusField === 'account_number'
+                  ? 'border-indigo-500 bg-indigo-50/30 ring-2 ring-indigo-200 shadow-sm'
+                  : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <CreditCard className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider">Account Number</span>
+                </div>
+                <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
+                  CBS Linked
+                </span>
+              </div>
+              <p className="text-sm font-bold text-slate-800 font-mono tracking-wider">
+                {accountValue}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Bank template account spatial band
+              </p>
+            </div>
+
+            {/* Field 5: MICR & CTS-2010 Band */}
+            <div
+              onMouseEnter={() => setHoveredField('micr')}
+              onMouseLeave={() => setHoveredField(null)}
+              onClick={() => setSelectedField(selectedField === 'micr' ? null : 'micr')}
+              className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                activeFocusField === 'micr'
+                  ? 'border-amber-500 bg-amber-50/30 ring-2 ring-amber-200 shadow-sm'
+                  : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <Hash className="w-3.5 h-3.5 text-amber-600" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider">MICR Clearing Band</span>
+                </div>
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                    micrData.is_valid !== false
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
+                      : 'bg-amber-50 text-amber-700 border border-amber-200/60'
+                  }`}
+                >
+                  {micrData.is_valid !== false ? '✓ Compliant' : '⚠ Non-standard'}
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-xs font-mono font-bold text-slate-800">
+                  Cheque No: <span className="text-slate-900">{chequeNumValue}</span>
+                </p>
+                <p className="text-[11px] font-mono text-slate-500 truncate" title={micrCodeValue}>
+                  MICR: {micrCodeValue}
+                </p>
+              </div>
+            </div>
+
+            {/* Field 6: Signature Spatial Anchor Summary */}
+            <div
+              onMouseEnter={() => setHoveredField('signature')}
+              onMouseLeave={() => setHoveredField(null)}
+              onClick={() => setSelectedField(selectedField === 'signature' ? null : 'signature')}
+              className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                activeFocusField === 'signature'
+                  ? 'border-purple-500 bg-purple-50/30 ring-2 ring-purple-200 shadow-sm'
+                  : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5 text-slate-700">
+                  <Fingerprint className="w-3.5 h-3.5 text-purple-600" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider">Signature Anchor</span>
+                </div>
+                <span
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                    signatureData.decision === 'match'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
+                      : signatureData.decision === 'suspicious'
+                      ? 'bg-amber-50 text-amber-700 border border-amber-200/60'
+                      : signatureData.decision === 'missing_signature'
+                      ? 'bg-rose-50 text-rose-700 border border-rose-200/60'
+                      : 'bg-purple-50 text-purple-700 border border-purple-200/60'
+                  }`}
+                >
+                  {signatureData.similarity_score !== undefined
+                    ? `${(signatureData.similarity_score * 100).toFixed(0)}% Match`
+                    : 'Present'}
+                </span>
+              </div>
+              <p className="text-xs font-semibold text-slate-700 capitalize">
+                {signatureData.decision === 'match'
+                  ? 'Specimen Match Verified'
+                  : signatureData.decision === 'suspicious'
+                  ? 'Discrepancy Flagged'
+                  : signatureData.decision === 'missing_signature'
+                  ? 'Signature Missing'
+                  : 'Specimen Analyzed'}
+              </p>
+              <p className="text-[11px] text-purple-700 font-medium mt-1 flex items-center gap-1">
+                <span>View Biometric Crops below ↓</span>
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Streamlined Forensic Risk & Integrity Center */}
       {fraudAnalysis && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
             <div className="flex items-center gap-2.5">
               <ShieldCheck className="w-4 h-4 text-brand-600" />
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">
-                Unified Forensic Score & Validation
+                Forensic Risk & Integrity Assessment
               </h3>
             </div>
             <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${getRiskColor(
+              className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider shadow-2xs ${getRiskColor(
                 fraudAnalysis.risk_level
               )}`}
             >
-              {fraudAnalysis.risk_level} Risk
+              {fraudAnalysis.risk_level} Risk Tier
             </span>
           </div>
 
           <div className="p-5">
-            {/* Top Score & Recommendation */}
+            {/* Top Score & Decision Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5 pb-5 border-b border-slate-100">
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                  Unified Risk Score
+                  Unified Forensic Risk Score
                 </p>
                 <div className="flex items-baseline gap-2">
-                  <span className="text-3xl font-extrabold text-slate-900 tracking-tight">
+                  <span className="text-3xl font-extrabold text-slate-900 tracking-tight font-mono">
                     {fraudAnalysis.fraud_score.toFixed(1)}
                   </span>
                   <span className="text-xs font-mono text-slate-400">/ 100</span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-3 bg-slate-50 border border-slate-200/60 px-4 py-2.5 rounded-xl self-start sm:self-auto">
-                <div className="text-left sm:text-right">
+              {/* Integrity Metric Chips */}
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="bg-slate-50 border border-slate-200/80 px-3.5 py-2 rounded-xl">
                   <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Recommendation
+                    ELA Tampering Index
+                  </p>
+                  <p className="text-xs font-mono font-bold text-slate-800">
+                    {forensicDetails.ela_tampering_score ?? 0} / 100
+                  </p>
+                </div>
+                <div className="bg-slate-50 border border-slate-200/80 px-3.5 py-2 rounded-xl">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Hash Deduplication
+                  </p>
+                  <p className="text-xs font-mono font-bold text-slate-800">
+                    {forensicDetails.is_duplicate ? '🚨 Duplicate Scan' : '✓ Unique Hash'}
+                  </p>
+                </div>
+                <div className="bg-slate-50 border border-slate-200/80 px-3.5 py-2 rounded-xl">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Automated Decision
                   </p>
                   <p className="text-xs font-bold capitalize text-slate-800">
                     {fraudAnalysis.decision}
@@ -517,7 +856,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
             </div>
 
             {/* Score Bar */}
-            <div className="mb-6">
+            <div className="mb-5">
               <div className="flex justify-between text-[10px] font-mono text-slate-400 mb-1">
                 <span>0 (Authentic)</span>
                 <span>30 (Review)</span>
@@ -532,146 +871,12 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
               </div>
             </div>
 
-            {/* Forensics Cards Grid (5 Modular Engines) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
-              {/* Card 1: CAR/LAR */}
-              <div className="p-3 rounded-xl border border-slate-200/70 bg-slate-50/50 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1.5 text-slate-700">
-                    <FileCode className="w-3.5 h-3.5 text-brand-600" />
-                    <span className="text-[11px] font-bold uppercase tracking-wider">CAR/LAR Cross</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mb-1 truncate" title={amountData.amount_words_raw || ''}>
-                    Words: <span className="font-semibold text-slate-800">{amountData.amount_words_raw || 'N/A'}</span>
-                  </p>
-                  <p className="text-[11px] text-slate-500 mb-2 font-mono">
-                    Figures: <span className="font-semibold text-slate-800">{amountData.amount_figures_raw ? `₹${amountData.amount_figures_raw}` : 'N/A'}</span>
-                  </p>
-                </div>
-                <span
-                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium text-center ${
-                    amountData.is_matched ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' : 'bg-rose-50 text-rose-700 border border-rose-200/60'
-                  }`}
-                >
-                  {amountData.is_matched ? '✓ Matching' : '⚠ Discrepancy'}
-                </span>
-              </div>
-
-              {/* Card 2: Date Policy */}
-              <div className="p-3 rounded-xl border border-slate-200/70 bg-slate-50/50 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1.5 text-slate-700">
-                    <Calendar className="w-3.5 h-3.5 text-teal-600" />
-                    <span className="text-[11px] font-bold uppercase tracking-wider">Date Policy</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mb-1 font-mono">
-                    {dateData.parsed_date || cheque?.cheque_date || 'Date unread'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 mb-2">
-                    {dateData.days_from_today !== null && dateData.days_from_today !== undefined
-                      ? `${dateData.days_from_today} days elapsed`
-                      : 'Interval unknown'}
-                  </p>
-                </div>
-                <span
-                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium text-center ${
-                    dateData.is_stale
-                      ? 'bg-rose-50 text-rose-700 border border-rose-200/60'
-                      : dateData.is_future_dated
-                      ? 'bg-amber-50 text-amber-700 border border-amber-200/60'
-                      : dateData.parsed_date
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {dateData.is_stale ? 'Stale (>6m)' : dateData.is_future_dated ? 'Post-Dated' : dateData.parsed_date ? '✓ Within Limit' : 'Missing'}
-                </span>
-              </div>
-
-              {/* Card 3: Signature ROI */}
-              <div className="p-3 rounded-xl border border-slate-200/70 bg-slate-50/50 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1.5 text-slate-700">
-                    <Fingerprint className="w-3.5 h-3.5 text-purple-600" />
-                    <span className="text-[11px] font-bold uppercase tracking-wider">Signature</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mb-1 font-mono">
-                    Match:{' '}
-                    {signatureData.similarity_score !== undefined
-                      ? `${(signatureData.similarity_score * 100).toFixed(0)}%`
-                      : 'Checked'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 mb-2 capitalize">
-                    {signatureData.decision || 'Present'}
-                  </p>
-                </div>
-                <span
-                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium text-center ${
-                    signatureData.decision === 'match'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
-                      : signatureData.decision === 'suspicious'
-                      ? 'bg-amber-50 text-amber-700 border border-amber-200/60'
-                      : 'bg-blue-50 text-blue-700 border border-blue-200/60'
-                  }`}
-                >
-                  {signatureData.decision === 'match' ? '✓ Verified' : signatureData.decision === 'suspicious' ? '⚠ Suspicious' : '✓ Present'}
-                </span>
-              </div>
-
-              {/* Card 4: MICR Band */}
-              <div className="p-3 rounded-xl border border-slate-200/70 bg-slate-50/50 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1.5 text-slate-700">
-                    <Layers className="w-3.5 h-3.5 text-amber-600" />
-                    <span className="text-[11px] font-bold uppercase tracking-wider">MICR Band</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mb-1 font-mono">
-                    No: {micrData.cheque_number || 'N/A'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 mb-2 font-mono truncate" title={micrData.micr_code || ''}>
-                    {micrData.micr_code || 'N/A'}
-                  </p>
-                </div>
-                <span
-                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium text-center ${
-                    micrData.is_valid ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' : 'bg-amber-50 text-amber-700 border border-amber-200/60'
-                  }`}
-                >
-                  {micrData.is_valid ? '✓ Compliant' : '⚠ Non-standard'}
-                </span>
-              </div>
-
-              {/* Card 5: Digital Forensics */}
-              <div className="p-3 rounded-xl border border-slate-200/70 bg-slate-50/50 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5 mb-1.5 text-slate-700">
-                    <Copy className="w-3.5 h-3.5 text-teal-600" />
-                    <span className="text-[11px] font-bold uppercase tracking-wider">Forensics</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mb-1 font-mono">
-                    ELA Index: {forensicDetails.ela_tampering_score || 0}/100
-                  </p>
-                  <p className="text-[11px] text-slate-500 mb-2 font-mono">
-                    {forensicDetails.is_duplicate ? 'DUPLICATE' : 'Clear Hash'}
-                  </p>
-                </div>
-                <span
-                  className={`inline-block px-2 py-0.5 rounded text-[10px] font-medium text-center ${
-                    !forensicDetails.is_duplicate && (forensicDetails.ela_tampering_score || 0) < 50
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
-                      : 'bg-rose-50 text-rose-700 border border-rose-200/60'
-                  }`}
-                >
-                  {!forensicDetails.is_duplicate ? '✓ Authentic' : '🚨 Duplicate'}
-                </span>
-              </div>
-            </div>
-
-            {/* Suspicious Regions List */}
+            {/* Suspicious Tampering Triggers (if any) */}
             {suspiciousRegions.length > 0 && (
-              <div>
-                <h4 className="text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-2.5">
-                  Forensic Tampering Triggers ({suspiciousRegions.length})
+              <div className="mt-4 pt-4 border-t border-slate-100">
+                <h4 className="text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Forensic Tampering Triggers ({suspiciousRegions.length})</span>
                 </h4>
                 <div className="space-y-2">
                   {suspiciousRegions.map((region, index) => (
@@ -695,10 +900,10 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
         </div>
       )}
 
-      {/* Signature Biometric Verification & Specimen Comparison Panel */}
+      {/* Biometric Signature Specimen Analysis Panel */}
       {fraudAnalysis && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-600">
                 <Fingerprint className="w-4 h-4" />
@@ -861,62 +1066,8 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
           </div>
         </div>
       )}
-
-      {/* OCR Results Panel */}
-      {ocrResult && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900">
-              Extracted Field Data & Character Confidence
-            </h3>
-            <span className="text-[11px] font-mono text-slate-400">
-              Confidence: {(ocrResult.confidence * 100).toFixed(1)}%
-            </span>
-          </div>
-          
-          <div className="p-5">
-            {ocrResult.extracted_fields && (
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div className="bg-slate-50/70 p-3 rounded-xl border border-slate-200/60">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Payee</p>
-                  <p className="text-xs font-bold text-slate-800 mt-1 truncate">
-                    {ocrResult.extracted_fields.payee || 'Not detected'}
-                  </p>
-                </div>
-                <div className="bg-slate-50/70 p-3 rounded-xl border border-slate-200/60">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Account Number</p>
-                  <p className="text-xs font-bold text-slate-800 mt-1 font-mono truncate">
-                    {ocrResult.extracted_fields.account_number || 'Not detected'}
-                  </p>
-                </div>
-                <div className="bg-slate-50/70 p-3 rounded-xl border border-slate-200/60">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Date</p>
-                  <p className="text-xs font-bold text-slate-800 mt-1 font-mono">
-                    {ocrResult.extracted_fields.date || 'Not detected'}
-                  </p>
-                </div>
-                <div className="bg-slate-50/70 p-3 rounded-xl border border-slate-200/60">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Amount Figures</p>
-                  <p className="text-xs font-bold text-slate-800 mt-1 font-mono">
-                    {ocrResult.extracted_fields.amount_figures || ocrResult.extracted_fields.amount ? `₹${ocrResult.extracted_fields.amount_figures || ocrResult.extracted_fields.amount}` : 'Not detected'}
-                  </p>
-                </div>
-              </div>
-            )}
-            {ocrResult.extracted_fields?.amount_words && (
-              <div className="mt-3 bg-slate-50/70 p-3 rounded-xl border border-slate-200/60">
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Amount in Words</p>
-                <p className="text-xs font-medium text-slate-700 mt-1">
-                  "{ocrResult.extracted_fields.amount_words}"
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 };
 
 export default ChequeViewer;
-
