@@ -260,6 +260,11 @@ class MICRService:
 
         txn_desc = self.CTS_TRANSACTION_CODES.get(transaction_code, "Standard Transaction") if transaction_code else None
 
+        # Experimental Mod-10 Luhn check on MICR digits (for research feature vector)
+        chk_code = self._luhn_check(micr_code) or self._luhn_check(account_number)
+        checksum_valid = chk_code if chk_code is not None else True
+        checksum_warning = False  # Research feature: recorded for feature vector without false rejections
+
         return {
             "is_valid": is_valid,
             "raw_micr": raw_micr,
@@ -273,10 +278,27 @@ class MICRService:
             "account_number": account_number,
             "transaction_code": transaction_code,
             "transaction_type": txn_desc,
+            "checksum_valid": checksum_valid,
+            "checksum_warning": checksum_warning,
             "fraud_penalty": fraud_penalty,
             "warnings": warnings,
             "message": "Valid CTS-2010 MICR band parsed" if is_valid else f"MICR warnings: {', '.join(warnings)}"
         }
+
+
+    @staticmethod
+    def _luhn_check(number_str: Optional[str]) -> Optional[bool]:
+        """
+        Mod-10 (Luhn) integrity check on numeric sequence.
+        Returns True/False if valid/invalid, or None if string has insufficient digits.
+        """
+        if not number_str:
+            return None
+        digits = [int(d) for d in number_str if d.isdigit()]
+        if len(digits) < 4:
+            return None
+        total = sum(digits[-1::-2]) + sum(sum(divmod(d * 2, 10)) for d in digits[-2::-2])
+        return total % 10 == 0
 
     def _empty_result(self, message: str) -> Dict:
         return {
@@ -292,7 +314,10 @@ class MICRService:
             "account_number": None,
             "transaction_code": None,
             "transaction_type": None,
+            "checksum_valid": None,
+            "checksum_warning": False,
             "fraud_penalty": 0.0,  # Do not falsely penalize if simply undetectable on degraded scans
             "warnings": [message],
             "message": message
         }
+

@@ -44,7 +44,15 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
     account_number: '',
   });
 
-  const extractedFields = ocrResult?.extracted_fields || {};
+  // STRICT CHEQUE ID GUARD: Ensure OCR result and fraud analysis match this specific cheque ID!
+  // Prevents any stale overlay or forensic score from a previously inspected cheque from bleeding through.
+  const isOcrMatching = Boolean(ocrResult && cheque && ocrResult.cheque_id === cheque.id);
+  const isFraudMatching = Boolean(fraudAnalysis && cheque && fraudAnalysis.cheque_id === cheque.id);
+
+  const effectiveOcrResult = isOcrMatching ? ocrResult : null;
+  const effectiveFraudAnalysis = isFraudMatching ? fraudAnalysis : null;
+
+  const extractedFields = effectiveOcrResult?.extracted_fields || {};
   const overlayMetadata = extractedFields?.overlay_metadata || {};
   const templateKey = extractedFields?.template_key || 'generic';
   const bankLabel = overlayMetadata?.bank_label || extractedFields?.bank_name || cheque?.bank_name || 'Standard CTS-2010 Cheque';
@@ -53,16 +61,28 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
 
   // Sync form fields when cheque / ocrResult updates
   useEffect(() => {
-    setCorrectedFields({
-      payee: cheque?.payee || extractedFields?.payee || '',
-      amount_figures: cheque?.amount_figures || extractedFields?.amount_figures || extractedFields?.amount || '',
-      amount_words: cheque?.amount_words || extractedFields?.amount_words || '',
-      cheque_date: cheque?.cheque_date || extractedFields?.date || '',
-      account_number: cheque?.account_number || extractedFields?.account_number || '',
-    });
+    if (isOcrMatching) {
+      setCorrectedFields({
+        payee: cheque?.payee || extractedFields?.payee || '',
+        amount_figures: cheque?.amount_figures || extractedFields?.amount_figures || extractedFields?.amount || '',
+        amount_words: cheque?.amount_words || extractedFields?.amount_words || '',
+        cheque_date: cheque?.cheque_date || extractedFields?.date || '',
+        account_number: cheque?.account_number || extractedFields?.account_number || '',
+      });
+    } else {
+      setCorrectedFields({
+        payee: cheque?.payee || '',
+        amount_figures: cheque?.amount_figures || '',
+        amount_words: cheque?.amount_words || '',
+        cheque_date: cheque?.cheque_date || '',
+        account_number: cheque?.account_number || '',
+      });
+    }
     setReviewSuccess(null);
     setReviewError(null);
-  }, [cheque, ocrResult]);
+    setSelectedField(null);
+    setHoveredField(null);
+  }, [cheque?.id, isOcrMatching, ocrResult]);
 
   const getImageUrl = (path) => {
     if (!path) return '';
@@ -94,16 +114,16 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
     return `data:image/png;base64,${trimmed}`;
   };
 
-  const suspiciousRegions = fraudAnalysis?.suspicious_regions
-    ? (typeof fraudAnalysis.suspicious_regions === 'string'
-        ? JSON.parse(fraudAnalysis.suspicious_regions)
-        : fraudAnalysis.suspicious_regions)
+  const suspiciousRegions = effectiveFraudAnalysis?.suspicious_regions
+    ? (typeof effectiveFraudAnalysis.suspicious_regions === 'string'
+        ? JSON.parse(effectiveFraudAnalysis.suspicious_regions)
+        : effectiveFraudAnalysis.suspicious_regions)
     : [];
 
-  const forensicDetails = fraudAnalysis?.forensic_details || {};
+  const forensicDetails = effectiveFraudAnalysis?.forensic_details || {};
   const amountData = forensicDetails?.amount_validation || {};
   const micrData = forensicDetails?.micr_validation || {};
-  const signatureData = forensicDetails?.signature_analysis || fraudAnalysis?.signature_data || {};
+  const signatureData = forensicDetails?.signature_analysis || effectiveFraudAnalysis?.signature_data || {};
   const dateData = forensicDetails?.date_validation || extractedFields?.date_policy || {};
 
   const handleReviewSubmit = async (e) => {
@@ -132,14 +152,26 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
 
   const activeFocusField = hoveredField || selectedField;
 
-  // Canonical field values (derived without duplication)
-  const payeeValue = cheque?.payee || extractedFields?.payee || 'Not detected';
-  const amountFiguresValue = cheque?.amount_figures || extractedFields?.amount_figures || extractedFields?.amount || amountData?.amount_figures_raw || 'Not detected';
-  const amountWordsValue = cheque?.amount_words || extractedFields?.amount_words || amountData?.amount_words_raw || 'Not detected';
-  const dateValue = cheque?.cheque_date || dateData?.parsed_date || extractedFields?.date || 'Not detected';
-  const accountValue = cheque?.account_number || extractedFields?.account_number || 'Not detected';
-  const chequeNumValue = cheque?.cheque_number || micrData?.cheque_number || 'Not detected';
-  const micrCodeValue = cheque?.micr_code || micrData?.micr_code || 'Not detected';
+  // Canonical field values (derived without duplication or stale leakage)
+  const payeeValue = isOcrMatching ? (cheque?.payee || extractedFields?.payee || 'Not detected') : (cheque?.payee || 'Awaiting analysis...');
+  const amountFiguresValue = isOcrMatching
+    ? (cheque?.amount_figures || extractedFields?.amount_figures || extractedFields?.amount || amountData?.amount_figures_raw || 'Not detected')
+    : (cheque?.amount_figures ? String(cheque.amount_figures) : 'Awaiting analysis...');
+  const amountWordsValue = isOcrMatching
+    ? (cheque?.amount_words || extractedFields?.amount_words || amountData?.amount_words_raw || 'Not detected')
+    : (cheque?.amount_words || 'Awaiting analysis...');
+  const dateValue = isOcrMatching
+    ? (cheque?.cheque_date || dateData?.parsed_date || extractedFields?.date || 'Not detected')
+    : (cheque?.cheque_date || 'Awaiting analysis...');
+  const accountValue = isOcrMatching
+    ? (cheque?.account_number || extractedFields?.account_number || 'Not detected')
+    : (cheque?.account_number || 'Awaiting analysis...');
+  const chequeNumValue = isOcrMatching
+    ? (cheque?.cheque_number || micrData?.cheque_number || 'Not detected')
+    : (cheque?.cheque_number || 'Awaiting analysis...');
+  const micrCodeValue = isOcrMatching
+    ? (cheque?.micr_code || micrData?.micr_code || 'Not detected')
+    : (cheque?.micr_code || 'Awaiting analysis...');
 
   return (
     <div className="space-y-5">
@@ -173,10 +205,10 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
           </div>
 
           <div className="flex items-center gap-2">
-            {ocrResult?.confidence !== undefined && (
+            {effectiveOcrResult?.confidence !== undefined && (
               <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono text-slate-600 bg-slate-100 border border-slate-200/80 px-2.5 py-1 rounded-lg">
                 <Sparkles className="w-3 h-3 text-indigo-500" />
-                <span>OCR Confidence: {(ocrResult.confidence * 100).toFixed(1)}%</span>
+                <span>OCR Confidence: {(effectiveOcrResult.confidence * 100).toFixed(1)}%</span>
               </span>
             )}
             <button
@@ -793,7 +825,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
       </div>
 
       {/* Streamlined Forensic Risk & Integrity Center */}
-      {fraudAnalysis && (
+      {effectiveFraudAnalysis && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
             <div className="flex items-center gap-2.5">
@@ -804,10 +836,10 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
             </div>
             <span
               className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider shadow-2xs ${getRiskColor(
-                fraudAnalysis.risk_level
+                effectiveFraudAnalysis.risk_level
               )}`}
             >
-              {fraudAnalysis.risk_level} Risk Tier
+              {effectiveFraudAnalysis.risk_level} Risk Tier
             </span>
           </div>
 
@@ -820,7 +852,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                 </p>
                 <div className="flex items-baseline gap-2">
                   <span className="text-3xl font-extrabold text-slate-900 tracking-tight font-mono">
-                    {fraudAnalysis.fraud_score.toFixed(1)}
+                    {effectiveFraudAnalysis.fraud_score.toFixed(1)}
                   </span>
                   <span className="text-xs font-mono text-slate-400">/ 100</span>
                 </div>
@@ -849,7 +881,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
                     Automated Decision
                   </p>
                   <p className="text-xs font-bold capitalize text-slate-800">
-                    {fraudAnalysis.decision}
+                    {effectiveFraudAnalysis.decision}
                   </p>
                 </div>
               </div>
@@ -865,8 +897,8 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
               </div>
               <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className={`h-full ${getRiskColor(fraudAnalysis.risk_level)} transition-all duration-300`}
-                  style={{ width: `${Math.min(100, Math.max(5, fraudAnalysis.fraud_score))}%` }}
+                  className={`h-full ${getRiskColor(effectiveFraudAnalysis.risk_level)} transition-all duration-300`}
+                  style={{ width: `${Math.min(100, Math.max(5, effectiveFraudAnalysis.fraud_score))}%` }}
                 />
               </div>
             </div>
@@ -901,7 +933,7 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
       )}
 
       {/* Biometric Signature Specimen Analysis Panel */}
-      {fraudAnalysis && (
+      {effectiveFraudAnalysis && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50">
             <div className="flex items-center gap-2.5">

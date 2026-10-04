@@ -1,27 +1,30 @@
 import json
 import re
 import cv2
-from typing import Dict, Optional, List
+from typing import Dict, Optional, List, Any
 from .amount_validator import AmountValidator
 from .signature_service import SignatureService
 from .micr_service import MICRService
 from .forensics_service import ForensicsService
+from .xgboost_scorer import XGBoostFraudScorer
 
 class FraudService:
     """
-    Unified Multi-Modal Cheque Fraud Detection Engine.
+    Unified Multi-Modal Cheque Fraud Detection Engine with XGBoost + SHAP Explainability.
     Combines:
     1. NLP Amount Words vs Figures Cross-Verification
     2. Image Forensics (ELA Tampering, Ink Consistency, Erasure)
-    3. MICR / CTS-2010 Band Validation
-    4. Siamese / Feature-based Signature Verification
+    3. MICR / CTS-2010 Band Validation with Mod-10 Checksum
+    4. Multi-Specimen Ensemble Signature Verification
     5. Duplicate Cheque Detection (Perceptual Hashing)
-    6. Suspicious Keyword & Field Integrity Rules
+    6. RBI Positive Pay Cross-Verification
+    7. Calibrated XGBoost Decision Tree Scorer with TreeSHAP Explanations
     """
 
     def __init__(self):
         self.signature_service = SignatureService()
         self.micr_service = MICRService()
+        self.xgb_scorer = XGBoostFraudScorer()
         self.fraud_keywords = [
             "alter", "change", "modify", "overwrite", "correction",
             "cancel", "duplicate", "sample", "specimen", "void", "test"
@@ -31,8 +34,11 @@ class FraudService:
         self,
         ocr_result: Dict,
         image_path: str,
-        reference_specimen_path: Optional[str] = None,
-        existing_hashes: Optional[List[str]] = None
+        reference_specimen_path: Optional[Any] = None,
+        existing_hashes: Optional[List[str]] = None,
+        positive_pay_status: Optional[str] = None,
+        positive_pay_penalty: Optional[float] = None,
+        blur_score: Optional[float] = None,
     ) -> Dict:
         """
         Perform comprehensive multi-modal fraud analysis on a cheque image.
@@ -101,6 +107,13 @@ class FraudService:
                 "type": "invalid_micr",
                 "description": micr_validation.get("message"),
                 "severity": "medium" if micr_penalty < 25.0 else "high"
+            })
+        elif micr_validation.get("checksum_warning"):
+            fraud_score += 10.0
+            suspicious_regions.append({
+                "type": "micr_checksum_mismatch",
+                "description": "MICR cheque number failed Mod-10 checksum validation (possible digit tampering)",
+                "severity": "medium"
             })
 
         # -------------------------------------------------------------
@@ -267,6 +280,33 @@ class FraudService:
             })
 
         # -------------------------------------------------------------
+        # 9. EXPLAINABLE ML FRAUD SCORING (XGBoost + TreeSHAP)
+        # -------------------------------------------------------------
+        missing_count = sum([
+            not has_payee,
+            not has_amount,
+            not has_words,
+            not bool(extracted_fields.get("date"))
+        ])
+
+        raw_features = {
+            "ela_score": round(ela_score, 2) if 'ela_score' in locals() else 0.0,
+            "ink_discrepancy_score": ink_analysis.get("discrepancy_score", 0.0),
+            "erasure_score": erasure_analysis.get("erasure_score", 0.0),
+            "signature_similarity": signature_analysis.get("similarity_score", 0.85),
+            "amount_match": amount_validation,
+            "micr_checksum_valid": micr_validation.get("checksum_valid", True),
+            "positive_pay_penalty": positive_pay_penalty if positive_pay_penalty is not None else 0.0,
+            "blur_score": blur_score if blur_score is not None else 100.0,
+            "ocr_confidence": ocr_result.get("calibrated_confidence", confidence),
+            "is_duplicate": is_duplicate,
+            "date_policy": date_policy or {},
+            "missing_fields_count": missing_count,
+        }
+
+        xgb_score, shap_explanation, feature_vector = self.xgb_scorer.predict(raw_features)
+
+        # -------------------------------------------------------------
         # FINAL SCORE & DECISION COMPUTATION
         # -------------------------------------------------------------
         # Mandatory CTS-2010 Clearance Rule:
@@ -275,11 +315,11 @@ class FraudService:
         # 2. Both numerical and words amounts are missing
         # 3. It is a blank / unfilled cheque leaf
         if sig_verdict == "missing_signature" or is_blank_cheque or (not has_amount and not has_words):
-            fraud_score = max(fraud_score, 80.0)
+            fraud_score = max(xgb_score, 80.0)
             risk_level = "high"
             decision = "reject"
         else:
-            fraud_score = min(100.0, max(0.0, round(fraud_score, 2)))
+            fraud_score = min(100.0, max(0.0, round(xgb_score, 2)))
             if fraud_score < 30.0:
                 risk_level = "low"
                 decision = "approve"
@@ -289,8 +329,6 @@ class FraudService:
             else:
                 risk_level = "high"
                 decision = "reject"
-
-        fraud_score = min(100.0, max(0.0, round(fraud_score, 2)))
 
         # Forensic metadata dictionary
         forensic_details = {
@@ -303,7 +341,11 @@ class FraudService:
             "amount_validation": amount_validation,
             "micr_validation": micr_validation,
             "signature_analysis": signature_analysis,
-            "date_validation": date_policy or {}
+            "date_validation": date_policy or {},
+            "micr_checksum_valid": micr_validation.get("checksum_valid", True),
+            "shap_explanation": shap_explanation,
+            "feature_vector": feature_vector,
+            "scorer_engine": shap_explanation.get("engine", "xgboost_tree_shap")
         }
 
         return {
@@ -313,7 +355,13 @@ class FraudService:
             "suspicious_regions": json.dumps(suspicious_regions),
             "phash": phash,
             "micr_data": micr_validation,
+            "micr_checksum_valid": micr_validation.get("checksum_valid", True),
+            "date_policy": date_policy or {},
             "signature_data": signature_analysis,
             "amount_data": amount_validation,
+            "shap_values": json.dumps(shap_explanation.get("feature_importances", {})),
+            "shap_explanation": shap_explanation,
+            "feature_vector": json.dumps(feature_vector),
             "forensic_details": forensic_details
         }
+

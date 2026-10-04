@@ -4,6 +4,7 @@ from typing import List, Optional, Dict, Any
 import os
 import cv2
 import json
+import hashlib
 from pathlib import Path
 from datetime import datetime
 
@@ -14,7 +15,9 @@ from ..models.cheque import (
     FraudAnalysis as FraudAnalysisModel,
     SpecimenSignature as SpecimenModel,
     AuditLog as AuditLogModel,
-    Customer as CustomerModel
+    Customer as CustomerModel,
+    PositivePay as PositivePayModel,
+    AuditHashChain as AuditHashChainModel
 )
 from ..models.schemas import (
     ChequeCreate,
@@ -23,18 +26,32 @@ from ..models.schemas import (
     FraudAnalysisCreate,
     SpecimenSignatureCreate,
     SpecimenSignature as SpecimenSchema,
-    AuditLogCreate
+    AuditLogCreate,
+    PositivePayCreate,
+    PositivePay as PositivePaySchema
 )
 from ..services.ocr_service import OCRService
 from ..services.fraud_service import FraudService
 from ..services.forensics_service import ForensicsService
+from ..services.quality_gate_service import QualityGateService
+from ..services.positive_pay_service import PositivePayService
+from ..services.audit_chain_service import AuditChainService
+from ..services.graph_risk_service import GraphRiskService
 from ..utils.storage import StorageService
+from ..utils.auth import (
+    require_role,
+    ROLE_TELLER,
+    ROLE_SUPERVISOR,
+    ROLE_AUDITOR
+)
+import re
 
 router = APIRouter(prefix="/api/cheques", tags=["cheques"])
 
-def run_analysis_pipeline(cheque_id: int, db_session_factory):
+def run_analysis_pipeline(cheque_id: int, db_session_factory, triggered_by_user_id: str = "system"):
     """
-    Background worker task to execute OCR and multi-modal fraud detection.
+    Background worker task to execute CTS-2010 Quality Gate, OCR, Positive Pay cross-check,
+    and multi-modal fraud detection.
     """
     db = db_session_factory()
     try:
@@ -45,7 +62,55 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
         cheque.status = "processing"
         db.commit()
 
-        # Step 1: Run OCR
+        # -------------------------------------------------------------
+        # Step 0: CTS-2010 Image Quality Gate Check
+        # -------------------------------------------------------------
+        quality = QualityGateService.assess_quality(cheque.file_path)
+        cheque.image_dpi = quality.get("dpi")
+        cheque.blur_score = quality.get("blur_score")
+        cheque.contrast_score = quality.get("contrast_score")
+        cheque.quality_gate_passed = quality.get("quality_passed", False)
+        cheque.image_format = quality.get("image_format")
+
+        if not quality.get("quality_passed", False):
+            cheque.status = "quality_rejected"
+            db.query(FraudAnalysisModel).filter(FraudAnalysisModel.cheque_id == cheque_id).delete()
+            db_fraud = FraudAnalysisModel(
+                cheque_id=cheque_id,
+                fraud_score=90.0,
+                risk_level="high",
+                decision="reject",
+                image_quality_score=quality.get("composite_score", 0.0),
+                positive_pay_status="not_registered",
+                suspicious_regions=json.dumps([{
+                    "type": "quality_gate_failure",
+                    "description": f"CTS-2010 Quality Gate Rejected: {quality.get('rejection_reason')}",
+                    "severity": "high"
+                }]),
+                forensic_details=json.dumps({"quality_gate": quality})
+            )
+            db.add(db_fraud)
+            
+            audit_log = AuditLogModel(
+                action="quality_gate_rejected",
+                details=f"Cheque #{cheque_id} rejected by CTS-2010 Quality Gate: {quality.get('rejection_reason')}"
+            )
+            db.add(audit_log)
+            db.commit()
+
+            # Record in cryptographic hash chain
+            AuditChainService.append_entry(
+                db=db,
+                action="quality_gate_rejected",
+                user_id=triggered_by_user_id,
+                details={"cheque_id": cheque_id, "quality": quality},
+                audit_log_id=audit_log.id
+            )
+            return
+
+        # -------------------------------------------------------------
+        # Step 1: Run Dual-Pass OCR
+        # -------------------------------------------------------------
         ocr_service = OCRService()
         ocr_result = ocr_service.process_cheque(cheque.file_path)
 
@@ -59,86 +124,235 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
         if "overlay_metadata" in ocr_result and "overlay_metadata" not in extracted:
             extracted["overlay_metadata"] = ocr_result["overlay_metadata"]
 
-        # Save OCR Result
+        raw_conf = float(ocr_result.get("confidence", 0.0))
+        # Simple post-hoc temperature scaling calibration
+        import math
+        logit = math.log(max(1e-4, min(1.0 - 1e-4, raw_conf)))
+        calibrated_conf = round(1.0 / (1.0 + math.exp(-logit / 1.35)), 4)
+        requires_review = (calibrated_conf < 0.65) or quality.get("requires_review", False)
+
+        # Save OCR Result with confidence calibration
         db_ocr = OCRResultModel(
             cheque_id=cheque_id,
             extracted_text=ocr_result["text"],
-            confidence=ocr_result["confidence"],
+            confidence=raw_conf,
             bounding_boxes=ocr_result.get("bounding_boxes"),
-            extracted_fields=json.dumps(extracted)
+            extracted_fields=json.dumps(extracted),
+            field_confidences=json.dumps(ocr_result.get("field_confidences", {})),
+            calibrated_confidence=calibrated_conf,
+            requires_human_review=requires_review
         )
         db.add(db_ocr)
 
         # Extract structured fields
         account_no = extracted.get("account_number")
 
-        # Step 2: Check Customer record and Specimen Signature
-        ref_specimen_path = None
+        # -------------------------------------------------------------
+        # Step 2: Check Customer record and Multi-Specimen Signatures (Phase 2)
+        # -------------------------------------------------------------
+        ref_specimen_paths = []
         customer = None
         if account_no:
             customer = db.query(CustomerModel).filter(CustomerModel.account_number == account_no).first()
-            if customer and customer.signature_path:
-                ref_specimen_path = customer.signature_path
-            else:
-                specimen = db.query(SpecimenModel).filter(SpecimenModel.account_number == account_no).first()
-                if specimen:
-                    ref_specimen_path = specimen.specimen_file_path
+            # Retrieve up to 3 enrolled specimens ordered by primary status, quality, and index
+            specimens = db.query(SpecimenModel).filter(
+                SpecimenModel.account_number == account_no
+            ).order_by(
+                SpecimenModel.is_primary.desc(),
+                SpecimenModel.enrollment_quality.desc(),
+                SpecimenModel.specimen_index.asc()
+            ).limit(3).all()
+            if specimens:
+                ref_specimen_paths = [s.specimen_file_path for s in specimens]
+            elif customer and customer.signature_path:
+                ref_specimen_paths = [customer.signature_path]
 
+        # -------------------------------------------------------------
         # Step 3: Fetch existing perceptual hashes for duplicate check
+        # -------------------------------------------------------------
         existing_cheques = db.query(ChequeModel).filter(
             ChequeModel.id != cheque_id,
             ChequeModel.perceptual_hash.isnot(None)
         ).all()
         existing_hashes = [c.perceptual_hash for c in existing_cheques if c.perceptual_hash]
 
-        # Step 4: Run Multi-Modal Fraud Analysis
+        # -------------------------------------------------------------
+        # Step 3.5: RBI Positive Pay Pre-Registration Cross-Verification
+        # -------------------------------------------------------------
+        pps_cheque_no = extracted.get("cheque_number")
+        pps_amount = None
+        raw_amt = extracted.get("amount_figures") or extracted.get("amount")
+        if raw_amt:
+            try:
+                clean_amt = re.sub(r'[^\d.]', '', str(raw_amt))
+                pps_amount = float(clean_amt) if clean_amt else None
+            except Exception:
+                pps_amount = None
+
+        pps_res = PositivePayService.verify_presented_cheque(
+            db=db,
+            account_number=account_no,
+            cheque_number=pps_cheque_no,
+            presented_payee=extracted.get("payee"),
+            presented_amount=pps_amount,
+            presented_date=extracted.get("date")
+        )
+
+        # -------------------------------------------------------------
+        # Step 4: Run Multi-Modal Fraud Analysis (XGBoost + SHAP)
+        # -------------------------------------------------------------
         fraud_service = FraudService()
         fraud_result = fraud_service.analyze_fraud(
             ocr_result=ocr_result,
             image_path=cheque.file_path,
-            reference_specimen_path=ref_specimen_path,
-            existing_hashes=existing_hashes
+            reference_specimen_path=ref_specimen_paths,
+            existing_hashes=existing_hashes,
+            positive_pay_status=pps_res["status"],
+            positive_pay_penalty=pps_res["fraud_penalty"],
+            blur_score=cheque.blur_score
         )
 
-        # Step 5: Check Chequebook Issuance Status
+        # -------------------------------------------------------------
+        # Step 4.5: Graph Risk — Cross-Account Structural Analysis (Phase 3)
+        # -------------------------------------------------------------
+        graph_service = GraphRiskService()
+        graph_risk_score, graph_risk_detail = graph_service.compute_risk(
+            account_number=account_no or "UNKNOWN",
+            payee=extracted.get("payee") or "UNKNOWN",
+            amount=pps_amount or 0.0,
+            micr_code=extracted.get("micr_code") or cheque.micr_code,
+            cheque_id=cheque_id,
+            db=db,
+        )
+
+        # Blend graph risk into overall fraud score (Phase 3 contribution: 20% weight)
+        base_score = fraud_result["score"]
+        blended_score = round(min(100.0, base_score * 0.80 + graph_risk_score * 0.20), 2)
+        fraud_result["score"] = blended_score
+        fraud_result["graph_risk_score"] = graph_risk_score
+        fraud_result["graph_risk_detail"] = graph_risk_detail
+
+        # Re-calibrate risk level after blending
+        if blended_score >= 70:
+            fraud_result["risk_level"] = "high"
+            fraud_result["decision"] = "reject"
+        elif blended_score >= 40:
+            if fraud_result["risk_level"] == "low":
+                fraud_result["risk_level"] = "medium"
+
+        suspicious = fraud_result.get("suspicious_regions") or []
+        if isinstance(suspicious, str):
+            try:
+                suspicious = json.loads(suspicious)
+            except Exception:
+                suspicious = []
+
+        # Surface graph risk signals as suspicious regions
+        graph_signals = graph_risk_detail.get("signals", {})
+        if graph_signals.get("velocity_surge", 0) > 0.4:
+            suspicious.append({
+                "type": "graph_velocity_surge",
+                "description": f"Account submitted multiple cheques in {GraphRiskService and '24h'} window (structuring risk)",
+                "severity": "high" if graph_signals["velocity_surge"] > 0.7 else "medium"
+            })
+        if graph_signals.get("hub_centrality", 0) > 0.3:
+            suspicious.append({
+                "type": "graph_hub_payee",
+                "description": "Payee is a high-degree hub node receiving from many accounts (potential mule)",
+                "severity": "high" if graph_signals["hub_centrality"] > 0.6 else "medium"
+            })
+        if graph_signals.get("amount_clustering", 0) > 0.3:
+            suspicious.append({
+                "type": "graph_amount_clustering",
+                "description": "Amount clusters near round-number structuring threshold",
+                "severity": "medium"
+            })
+        if graph_signals.get("micr_spoof", 0) > 0.3:
+            suspicious.append({
+                "type": "graph_micr_spoof",
+                "description": "MICR routing code seen with unusually many distinct payees (possible spoofing)",
+                "severity": "high"
+            })
+
+        # -------------------------------------------------------------
+        # Step 5: Post-Analysis Policy Checks & Region Merging
+        # -------------------------------------------------------------
+        micr_data = fraud_result.get("micr_data", {})
+        cheque_no_detected = micr_data.get("cheque_number") or pps_cheque_no
+        amount_detected = (
+            fraud_result.get("amount_data", {}).get("amount_figures_parsed")
+            or pps_amount
+            or raw_amt
+        )
+        payee_detected = extracted.get("payee")
+        date_detected = extracted.get("date")
+
+        if not pps_res["is_matched"]:
+            suspicious.append({
+                "type": "positive_pay_mismatch",
+                "description": pps_res["message"],
+                "severity": "high"
+            })
+            if fraud_result["score"] >= 60.0:
+                fraud_result["risk_level"] = "high"
+                fraud_result["decision"] = "reject"
+        elif pps_res.get("is_high_value") and not pps_res.get("is_registered"):
+            suspicious.append({
+                "type": "positive_pay_unregistered_high_value",
+                "description": pps_res["message"],
+                "severity": "medium"
+            })
+
+        # Step 6: Check Chequebook Issuance Status
         if customer and not customer.chequebook_issued:
             fraud_result["score"] = max(fraud_result["score"], 85.0)
             fraud_result["risk_level"] = "high"
             fraud_result["decision"] = "reject"
-            suspicious = fraud_result.get("suspicious_regions") or []
-            if isinstance(suspicious, str):
-                try:
-                    suspicious = json.loads(suspicious)
-                except Exception:
-                    suspicious = []
             suspicious.append({
                 "type": "chequebook_not_issued",
                 "description": f"Customer '{customer.name}' (A/C: {customer.account_number}) has NOT been issued a chequebook by the bank",
                 "severity": "high"
             })
-            fraud_result["suspicious_regions"] = suspicious
 
+        fraud_result["suspicious_regions"] = json.dumps(suspicious)
 
-        # Update Cheque entity with extracted metadata
+        # Update Cheque entity with extracted metadata & policy fields
         cheque.perceptual_hash = fraud_result.get("phash")
-        micr_data = fraud_result.get("micr_data", {})
-        cheque.cheque_number = micr_data.get("cheque_number") or extracted.get("cheque_number")
+        cheque.cheque_number = cheque_no_detected
         cheque.micr_code = micr_data.get("micr_code") or extracted.get("micr_code")
         cheque.account_number = account_no or micr_data.get("account_number")
-        cheque.payee = extracted.get("payee")
+        cheque.payee = payee_detected
         cheque.amount_words = extracted.get("amount_words")
-        cheque.cheque_date = extracted.get("date")
+        cheque.cheque_date = date_detected
         cheque.bank_name = extracted.get("bank_name") or micr_data.get("bank_name")
         cheque.ifsc_code = extracted.get("ifsc_code")
 
-        amount_parsed = fraud_result.get("amount_data", {}).get("amount_figures_parsed")
-        if amount_parsed is not None:
-            cheque.amount_figures = amount_parsed
+        if amount_detected is not None:
+            try:
+                cheque.amount_figures = float(amount_detected)
+            except (ValueError, TypeError):
+                pass
+
+        # Date policy fields
+        date_policy = fraud_result.get("date_policy") or {}
+        cheque.is_stale = date_policy.get("is_stale", False)
+        cheque.is_post_dated = date_policy.get("is_future_dated", False)
+        parsed_date_str = date_policy.get("parsed_date")
+        if parsed_date_str:
+            try:
+                cheque.cheque_date_parsed = datetime.strptime(parsed_date_str, "%Y-%m-%d")
+            except Exception:
+                pass
+
+        # Calculate cryptographic row audit hash
+        audit_hash = hashlib.sha256(
+            f"{cheque_id}_{cheque.cheque_number}_{fraud_result['score']}_{fraud_result['decision']}_{datetime.utcnow().isoformat()}".encode('utf-8')
+        ).hexdigest()
 
         # Delete any existing fraud analysis
         db.query(FraudAnalysisModel).filter(FraudAnalysisModel.cheque_id == cheque_id).delete()
 
-        # Save Fraud Analysis
+        # Save Fraud Analysis with novel research fields
         db_fraud = FraudAnalysisModel(
             cheque_id=cheque_id,
             fraud_score=fraud_result["score"],
@@ -147,19 +361,43 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
             decision=fraud_result["decision"],
             signature_similarity=fraud_result.get("signature_data", {}).get("similarity_score"),
             ela_score=fraud_result.get("forensic_details", {}).get("ela_tampering_score"),
-            forensic_details=json.dumps(fraud_result.get("forensic_details", {}))
+            forensic_details=json.dumps(fraud_result.get("forensic_details", {})),
+            shap_values=fraud_result.get("shap_values"),
+            feature_vector=fraud_result.get("feature_vector"),
+            positive_pay_status=pps_res["status"],
+            positive_pay_penalty=pps_res["fraud_penalty"],
+            micr_checksum_valid=fraud_result.get("micr_checksum_valid"),
+            date_policy_result=json.dumps(date_policy),
+            image_quality_score=quality.get("composite_score", 0.0),
+            cross_account_risk=graph_risk_score,
+            audit_hash=audit_hash
         )
         db.add(db_fraud)
 
         cheque.status = "completed"
 
-        # Log completion
+        # Log completion in mutable log table
         audit_log = AuditLogModel(
             action="analysis_complete",
-            details=f"Analysis complete for Cheque ID: {cheque_id}. Score: {fraud_result['score']}/100 ({fraud_result['decision'].upper()})"
+            details=f"Analysis complete for Cheque #{cheque_id}. Score: {fraud_result['score']}/100 ({fraud_result['decision'].upper()}), PPS: {pps_res['status']}"
         )
         db.add(audit_log)
         db.commit()
+
+        # Append to Cryptographic Tamper-Evident Hash Chain
+        AuditChainService.append_entry(
+            db=db,
+            action="analysis_complete",
+            user_id=triggered_by_user_id,
+            details={
+                "cheque_id": cheque_id,
+                "score": fraud_result["score"],
+                "decision": fraud_result["decision"],
+                "positive_pay_status": pps_res["status"],
+                "audit_hash": audit_hash
+            },
+            audit_log_id=audit_log.id
+        )
 
     except Exception as e:
         db.rollback()
@@ -177,12 +415,15 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory):
     finally:
         db.close()
 
+
 @router.post("/upload", response_model=ChequeSchema)
 async def upload_cheque(
     file: UploadFile = File(...),
+    auto_analyze: bool = Query(True, description="Automatically run analysis pipeline on upload"),
+    user: Dict[str, Any] = Depends(require_role(ROLE_TELLER, ROLE_SUPERVISOR, ROLE_AUDITOR)),
     db: Session = Depends(get_db)
 ):
-    """Upload and register a cheque image"""
+    """Upload and register a cheque image with immediate CTS-2010 intake quality assessment"""
     file_path, filename, size_bytes = await StorageService.save_uploaded_file(file)
 
     # Compute preliminary pHash
@@ -192,11 +433,27 @@ async def upload_cheque(
     except Exception:
         phash = None
 
+    # Assess initial CTS-2010 image quality metrics
+    try:
+        quality = QualityGateService.assess_quality(file_path)
+        dpi = quality.get("dpi")
+        blur = quality.get("blur_score")
+        contrast = quality.get("contrast_score")
+        q_pass = quality.get("quality_passed", False)
+        fmt = quality.get("image_format")
+    except Exception:
+        dpi, blur, contrast, q_pass, fmt = None, None, None, False, None
+
     db_cheque = ChequeModel(
         filename=filename,
         file_path=file_path,
         status="pending",
-        perceptual_hash=phash
+        perceptual_hash=phash,
+        image_dpi=dpi,
+        blur_score=blur,
+        contrast_score=contrast,
+        quality_gate_passed=q_pass,
+        image_format=fmt
     )
     db.add(db_cheque)
     db.commit()
@@ -205,12 +462,34 @@ async def upload_cheque(
     # Audit log
     audit_log = AuditLogModel(
         action="upload_cheque",
-        details=f"Uploaded cheque: {filename} (ID: {db_cheque.id}, Size: {size_bytes // 1024} KB)"
+        user_id=user["sub"],
+        details=f"Uploaded cheque: {filename} (ID: {db_cheque.id}, Size: {size_bytes // 1024} KB, Quality: {'PASS' if q_pass else 'REJECT/REVIEW'})"
     )
     db.add(audit_log)
     db.commit()
 
+    # Append to cryptographic hash chain
+    AuditChainService.append_entry(
+        db=db,
+        action="upload_cheque",
+        user_id=user["sub"],
+        details={
+            "cheque_id": db_cheque.id,
+            "filename": filename,
+            "size_kb": size_bytes // 1024,
+            "quality_gate_passed": q_pass
+        },
+        audit_log_id=audit_log.id
+    )
+
+    # Automatically trigger OCR and multi-modal fraud detection on upload
+    if auto_analyze:
+        from ..models.database import SessionLocal
+        run_analysis_pipeline(db_cheque.id, SessionLocal, triggered_by_user_id=user["sub"])
+        db.refresh(db_cheque)
+
     return db_cheque
+
 
 @router.get("/", response_model=List[ChequeSchema])
 async def get_cheques(
@@ -225,6 +504,22 @@ async def get_cheques(
         query = query.filter(ChequeModel.status == status)
     cheques = query.order_by(ChequeModel.upload_date.desc()).offset(skip).limit(limit).all()
     return cheques
+
+
+@router.get("/graph-risk/summary")
+async def get_graph_risk_summary(db: Session = Depends(get_db)):
+    """
+    **[Research Endpoint]** Returns the live Temporal-Structural Cheque Fraud Graph (TSCFG)
+    topology summary for the current 72-hour sliding window.
+
+    Useful for:
+    - Visualizing the cross-account risk graph in the research dashboard
+    - Validating hub payee detection thresholds
+    - Inspecting the graph engine mode (networkx vs. fallback)
+    """
+    service = GraphRiskService()
+    summary = service.get_graph_summary(db)
+    return summary
 
 @router.get("/stats")
 async def get_cheque_stats(db: Session = Depends(get_db)):
@@ -342,8 +637,16 @@ async def get_cheque_details(cheque_id: int, db: Session = Depends(get_db)):
             "amount_figures": cheque.amount_figures,
             "amount_words": cheque.amount_words,
             "cheque_date": cheque.cheque_date,
+            "cheque_date_parsed": cheque.cheque_date_parsed.isoformat() if cheque.cheque_date_parsed else None,
+            "is_stale": cheque.is_stale,
+            "is_post_dated": cheque.is_post_dated,
             "bank_name": cheque.bank_name,
             "ifsc_code": cheque.ifsc_code,
+            "image_dpi": cheque.image_dpi,
+            "blur_score": cheque.blur_score,
+            "contrast_score": cheque.contrast_score,
+            "quality_gate_passed": cheque.quality_gate_passed,
+            "image_format": cheque.image_format,
             "upload_date": cheque.upload_date.isoformat() if cheque.upload_date else None
         },
         "ocr_result": {
@@ -351,6 +654,9 @@ async def get_cheque_details(cheque_id: int, db: Session = Depends(get_db)):
             "cheque_id": ocr_result.cheque_id,
             "extracted_text": ocr_result.extracted_text,
             "confidence": ocr_result.confidence,
+            "calibrated_confidence": ocr_result.calibrated_confidence,
+            "requires_human_review": ocr_result.requires_human_review,
+            "field_confidences": json.loads(ocr_result.field_confidences) if ocr_result.field_confidences else {},
             "bounding_boxes": ocr_result.bounding_boxes,
             "extracted_fields": json.loads(ocr_result.extracted_fields) if ocr_result.extracted_fields else {}
         } if ocr_result else None,
@@ -361,17 +667,25 @@ async def get_cheque_details(cheque_id: int, db: Session = Depends(get_db)):
             "risk_level": fraud_analysis.risk_level,
             "suspicious_regions": fraud_analysis.suspicious_regions,
             "decision": fraud_analysis.decision,
+            "positive_pay_status": fraud_analysis.positive_pay_status,
+            "positive_pay_penalty": fraud_analysis.positive_pay_penalty,
+            "micr_checksum_valid": fraud_analysis.micr_checksum_valid,
+            "image_quality_score": fraud_analysis.image_quality_score,
+            "date_policy_result": json.loads(fraud_analysis.date_policy_result) if fraud_analysis.date_policy_result else {},
+            "audit_hash": fraud_analysis.audit_hash,
             "signature_similarity": fraud_analysis.signature_similarity,
             "ela_score": fraud_analysis.ela_score,
             "forensic_details": json.loads(fraud_analysis.forensic_details) if fraud_analysis.forensic_details else {}
         } if fraud_analysis else None
     }
 
+
 @router.post("/{cheque_id}/analyze")
 async def analyze_cheque(
     cheque_id: int,
     background_tasks: BackgroundTasks,
     async_mode: bool = Query(False, description="Run analysis in background"),
+    user: Dict[str, Any] = Depends(require_role(ROLE_TELLER, ROLE_SUPERVISOR, ROLE_AUDITOR)),
     db: Session = Depends(get_db)
 ):
     """Trigger multi-modal fraud analysis for a cheque (synchronous or async)"""
@@ -385,7 +699,7 @@ async def analyze_cheque(
     from ..models.database import SessionLocal
 
     if async_mode:
-        background_tasks.add_task(run_analysis_pipeline, cheque_id, SessionLocal)
+        background_tasks.add_task(run_analysis_pipeline, cheque_id, SessionLocal, triggered_by_user_id=user["sub"])
         return {
             "status": "processing",
             "message": f"Analysis started in background for Cheque ID {cheque_id}",
@@ -393,7 +707,7 @@ async def analyze_cheque(
         }
 
     # Run synchronously
-    run_analysis_pipeline(cheque_id, SessionLocal)
+    run_analysis_pipeline(cheque_id, SessionLocal, triggered_by_user_id=user["sub"])
     return await get_cheque_details(cheque_id, db)
 
 @router.post("/{cheque_id}/extract-fields")
@@ -445,39 +759,140 @@ async def extract_fields_direct(file: UploadFile = File(...)):
 async def upload_specimen_signature(
     account_number: str,
     account_holder_name: str,
+    specimen_index: int = Query(1, ge=1, le=3, description="Specimen slot 1, 2, or 3"),
+    is_primary: bool = Query(True, description="Mark as primary specimen for verification"),
     file: UploadFile = File(...),
+    user: Dict[str, Any] = Depends(require_role(ROLE_SUPERVISOR)),
     db: Session = Depends(get_db)
 ):
-    """Upload and register a specimen signature for an account holder"""
+    """Upload and register a specimen signature with automatic enrollment sharpness assessment"""
     file_path, filename, _ = await StorageService.save_uploaded_file(
         file, destination_dir=StorageService.SPECIMEN_UPLOAD_DIR
     )
 
+    # Compute enrollment quality
+    enrollment_quality = None
+    try:
+        cv_img = cv2.imread(file_path, cv2.IMREAD_GRAYSCALE)
+        if cv_img is not None:
+            enrollment_quality = round(float(cv2.Laplacian(cv_img, cv2.CV_64F).var()), 2)
+    except Exception:
+        enrollment_quality = None
+
+    # If marked as primary, unmark other specimens for this account
+    if is_primary:
+        db.query(SpecimenModel).filter(SpecimenModel.account_number == account_number.strip()).update({"is_primary": False})
+        db.commit()
+
     specimen = SpecimenModel(
         account_number=account_number.strip(),
         account_holder_name=account_holder_name.strip(),
-        specimen_file_path=file_path
+        specimen_file_path=file_path,
+        specimen_index=specimen_index,
+        is_primary=is_primary,
+        enrollment_quality=enrollment_quality
     )
     db.add(specimen)
     db.commit()
     db.refresh(specimen)
+
+    AuditChainService.append_entry(
+        db=db,
+        action="specimen_enrolled",
+        user_id=user["sub"],
+        details={
+            "account_number": account_number.strip(),
+            "specimen_index": specimen_index,
+            "enrollment_quality": enrollment_quality
+        }
+    )
+
     return specimen
 
 @router.get("/specimens/{account_number}", response_model=List[SpecimenSchema])
 async def get_specimen_signatures(account_number: str, db: Session = Depends(get_db)):
-    """Retrieve specimen signatures on file for an account number"""
-    specimens = db.query(SpecimenModel).filter(SpecimenModel.account_number == account_number.strip()).all()
+    """Retrieve specimen signatures on file for an account number (supports up to 3 slots)"""
+    specimens = db.query(SpecimenModel).filter(
+        SpecimenModel.account_number == account_number.strip()
+    ).order_by(SpecimenModel.is_primary.desc(), SpecimenModel.specimen_index.asc()).all()
     return specimens
 
+# -------------------------------------------------------------
+# RBI Positive Pay System Endpoints
+# -------------------------------------------------------------
+@router.post("/positive-pay/register", response_model=PositivePaySchema)
+async def register_positive_pay(
+    payload: PositivePayCreate,
+    user: Dict[str, Any] = Depends(require_role(ROLE_TELLER, ROLE_SUPERVISOR, ROLE_AUDITOR)),
+    db: Session = Depends(get_db)
+):
+    """
+    Pre-register cheque details into the Positive Pay System (RBI/2020-21/53).
+    Mandated for cheques of ₹50,000 and above.
+    """
+    record = PositivePayService.register_cheque(
+        db=db,
+        account_number=payload.account_number,
+        cheque_number=payload.cheque_number,
+        registered_payee=payload.registered_payee,
+        registered_amount=payload.registered_amount,
+        registered_date=payload.registered_date
+    )
+
+    AuditChainService.append_entry(
+        db=db,
+        action="positive_pay_registered",
+        user_id=user["sub"],
+        details={
+            "account_number": payload.account_number,
+            "cheque_number": payload.cheque_number,
+            "registered_amount": payload.registered_amount,
+            "registered_payee": payload.registered_payee
+        }
+    )
+
+    return record
+
+@router.get("/positive-pay/{account_number}", response_model=List[PositivePaySchema])
+async def list_positive_pay_records(
+    account_number: str,
+    db: Session = Depends(get_db)
+):
+    """List all Positive Pay pre-registered cheques for an account"""
+    records = db.query(PositivePayModel).filter(
+        PositivePayModel.account_number == account_number.strip()
+    ).order_by(PositivePayModel.registration_ts.desc()).all()
+    return records
+
+@router.get("/positive-pay/{account_number}/{cheque_number}", response_model=Optional[PositivePaySchema])
+async def get_positive_pay_record(
+    account_number: str,
+    cheque_number: str,
+    db: Session = Depends(get_db)
+):
+    """Look up Positive Pay registration status for a specific cheque leaf"""
+    record = db.query(PositivePayModel).filter(
+        PositivePayModel.account_number == account_number.strip(),
+        PositivePayModel.cheque_number == cheque_number.strip().zfill(6)
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="No Positive Pay record found for this cheque")
+    return record
+
+# -------------------------------------------------------------
+# Review Decision & Audit Trail Logging
+# -------------------------------------------------------------
 @router.post("/{cheque_id}/review-decision")
 async def submit_review_decision(
     cheque_id: int,
     payload: Dict[str, Any],
+    user: Dict[str, Any] = Depends(require_role(ROLE_SUPERVISOR, ROLE_AUDITOR)),
     db: Session = Depends(get_db)
 ):
     """
-    Submit manual auditor / teller decision and optional corrected fields.
+    Submit manual auditor / supervisor decision and optional corrected fields.
     Decision values: 'approve', 'flag', 'reject'
+    Reviewer ID is extracted securely from verified JWT payload (reviewer_id_jwt).
     """
     cheque = db.query(ChequeModel).filter(ChequeModel.id == cheque_id).first()
     if not cheque:
@@ -488,7 +903,8 @@ async def submit_review_decision(
         raise HTTPException(status_code=400, detail="Decision must be 'approve', 'flag', or 'reject'")
 
     reason = payload.get("reason", "Manual reviewer assessment")
-    reviewer_id = payload.get("reviewer_id", "auditor_ops")
+    # Reviewer ID extracted from verified JWT subject claim
+    reviewer_id = user["sub"]
     corrected_fields = payload.get("corrected_fields", {})
 
     # Apply manual field corrections if provided
@@ -518,10 +934,11 @@ async def submit_review_decision(
         corrections_applied.append(f"account_number: '{cheque.account_number}' -> '{corrected_fields['account_number']}'")
         cheque.account_number = corrected_fields["account_number"]
 
-    # Update FraudAnalysis decision
+    # Update FraudAnalysis decision and reviewer
     fraud_analysis = db.query(FraudAnalysisModel).filter(FraudAnalysisModel.cheque_id == cheque_id).first()
     if fraud_analysis:
         fraud_analysis.decision = decision
+        fraud_analysis.reviewer_id_jwt = reviewer_id
 
     # Record Audit Log
     diff_msg = f" Corrections: {', '.join(corrections_applied)}" if corrections_applied else ""
@@ -533,5 +950,21 @@ async def submit_review_decision(
     db.add(audit_log)
     db.commit()
 
+    # Append to Cryptographic Audit Hash Chain
+    AuditChainService.append_entry(
+        db=db,
+        action="manual_review_decision",
+        user_id=reviewer_id,
+        details={
+            "cheque_id": cheque_id,
+            "decision": decision,
+            "reason": reason,
+            "corrections": corrections_applied,
+            "reviewer_jwt": reviewer_id
+        },
+        audit_log_id=audit_log.id
+    )
+
     return await get_cheque_details(cheque_id, db)
+
 
