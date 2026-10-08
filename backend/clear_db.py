@@ -1,36 +1,49 @@
 """
-Delete all cheques and audit logs from the database
+Delete all data from the database, respecting foreign key constraints.
 """
 from app.models.database import SessionLocal
-from app.models.cheque import Cheque, AuditLog, OCRResult, FraudAnalysis
+from app.models.cheque import (
+    Cheque, AuditLog, OCRResult, FraudAnalysis,
+    AuditHashChain, PositivePay
+)
 
 def clear_database():
-    """Delete all cheques and audit logs"""
+    """Delete all records in correct FK dependency order."""
     db = SessionLocal()
     try:
-        # Delete all audit logs
-        audit_count = db.query(AuditLog).count()
+        # 1. AuditHashChain references AuditLog — delete first
+        count = db.query(AuditHashChain).count()
+        db.query(AuditHashChain).delete()
+        print(f"Deleted {count} audit hash chain records")
+
+        # 2. AuditLog
+        count = db.query(AuditLog).count()
         db.query(AuditLog).delete()
-        print(f"Deleted {audit_count} audit logs")
-        
-        # Delete fraud analysis first (child table)
-        fraud_count = db.query(FraudAnalysis).count()
+        print(f"Deleted {count} audit logs")
+
+        # 3. FraudAnalysis references Cheque
+        count = db.query(FraudAnalysis).count()
         db.query(FraudAnalysis).delete()
-        print(f"Deleted {fraud_count} fraud analysis records")
-        
-        # Delete OCR results (child table)
-        ocr_count = db.query(OCRResult).count()
+        print(f"Deleted {count} fraud analysis records")
+
+        # 4. OCRResult references Cheque
+        count = db.query(OCRResult).count()
         db.query(OCRResult).delete()
-        print(f"Deleted {ocr_count} OCR result records")
-        
-        # Delete all cheques (parent table)
-        cheque_count = db.query(Cheque).count()
+        print(f"Deleted {count} OCR result records")
+
+        # 5. PositivePay may reference Cheque
+        count = db.query(PositivePay).count()
+        db.query(PositivePay).delete()
+        print(f"Deleted {count} positive pay records")
+
+        # 6. Cheque (parent)
+        count = db.query(Cheque).count()
         db.query(Cheque).delete()
-        print(f"Deleted {cheque_count} cheques")
-        
+        print(f"Deleted {count} cheques")
+
         db.commit()
-        print("Database cleared successfully!")
-        
+        print("\nDatabase cleared successfully!")
+
     except Exception as e:
         db.rollback()
         print(f"Error clearing database: {e}")

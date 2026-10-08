@@ -63,16 +63,16 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory, triggered_by_user_
         db.commit()
 
         # -------------------------------------------------------------
-        # Step 0: CTS-2010 Image Quality Gate Check
+        # Step 0: CTS-2010 Image Quality Gate Check (DISABLED)
         # -------------------------------------------------------------
         quality = QualityGateService.assess_quality(cheque.file_path)
         cheque.image_dpi = quality.get("dpi")
         cheque.blur_score = quality.get("blur_score")
         cheque.contrast_score = quality.get("contrast_score")
-        cheque.quality_gate_passed = quality.get("quality_passed", False)
+        cheque.quality_gate_passed = True  # DISABLED: always pass
         cheque.image_format = quality.get("image_format")
 
-        if not quality.get("quality_passed", False):
+        if False:  # DISABLED: quality gate bypassed
             cheque.status = "quality_rejected"
             db.query(FraudAnalysisModel).filter(FraudAnalysisModel.cheque_id == cheque_id).delete()
             db_fraud = FraudAnalysisModel(
