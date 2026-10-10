@@ -153,3 +153,24 @@ class AuditHashChain(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class ModelFeedback(Base):
+    """
+    Research Component: Model Drift Monitoring Feedback Table.
+
+    Records each (model_decision, auditor_override_decision) pair for every
+    manually reviewed cheque. Used to compute precision/recall weekly and
+    trigger retraining alerts when override_rate > threshold.
+
+    Academic reference: Gama et al. (2014), "A Survey on Concept Drift
+    Adaptation", ACM Computing Surveys.
+    """
+    __tablename__ = "model_feedback"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cheque_id = Column(Integer, ForeignKey("cheques.id"), nullable=False)
+    model_decision = Column(String(20), nullable=False)   # approve | flag | reject
+    model_score = Column(Float, nullable=False)            # 0-100 raw fraud score
+    auditor_decision = Column(String(20), nullable=False)  # approve | flag | reject
+    auditor_id = Column(String(100), nullable=False)       # JWT sub claim
+    agreed = Column(Boolean, nullable=False)               # model == auditor?
+    recorded_at = Column(DateTime, default=datetime.utcnow, index=True)

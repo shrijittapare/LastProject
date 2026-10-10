@@ -133,6 +133,22 @@ export const auditAPI = {
     const response = await api.get('/api/audit-logs/verify-chain');
     return response.data;
   },
+
+  /**
+   * Model Drift Monitoring: Precision, Recall, F1, Override Rate & Alerts
+   */
+  getDriftMetrics: async (days = 7) => {
+    const response = await api.get(`/api/audit-logs/drift-metrics?days=${days}`);
+    return response.data;
+  },
+
+  /**
+   * Auditor-model feedback logs
+   */
+  getDriftFeedback: async (days = 30, limit = 100) => {
+    const response = await api.get(`/api/audit-logs/drift-feedback?days=${days}&limit=${limit}`);
+    return response.data;
+  },
 };
 
 // ─── Customer API ─────────────────────────────────────────────────────────────

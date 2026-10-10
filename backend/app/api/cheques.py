@@ -44,6 +44,7 @@ from ..utils.auth import (
     ROLE_SUPERVISOR,
     ROLE_AUDITOR
 )
+from ..services.drift_monitor_service import DriftMonitorService
 import re
 
 router = APIRouter(prefix="/api/cheques", tags=["cheques"])
@@ -63,16 +64,22 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory, triggered_by_user_
         db.commit()
 
         # -------------------------------------------------------------
-        # Step 0: CTS-2010 Image Quality Gate Check (DISABLED)
-        # -------------------------------------------------------------
+        # Step 0: CTS-2010 Image Quality Gate Check
+        # ------------------------------------------------------------------
+        # Routes images below CTS-2010 minimums directly to 'quality_rejected'
+        # status so the OCR pipeline is never run on degraded inputs.
+        # The composite_score (0-100) is stored in FraudAnalysis.image_quality_score
+        # and fed as 'blur_score' into the XGBoost feature vector.
+        # ------------------------------------------------------------------
         quality = QualityGateService.assess_quality(cheque.file_path)
         cheque.image_dpi = quality.get("dpi")
         cheque.blur_score = quality.get("blur_score")
         cheque.contrast_score = quality.get("contrast_score")
-        cheque.quality_gate_passed = True  # DISABLED: always pass
         cheque.image_format = quality.get("image_format")
+        quality_passed = quality.get("quality_passed", True)
+        cheque.quality_gate_passed = quality_passed
 
-        if False:  # DISABLED: quality gate bypassed
+        if not quality_passed:
             cheque.status = "quality_rejected"
             db.query(FraudAnalysisModel).filter(FraudAnalysisModel.cheque_id == cheque_id).delete()
             db_fraud = FraudAnalysisModel(
@@ -90,15 +97,12 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory, triggered_by_user_
                 forensic_details=json.dumps({"quality_gate": quality})
             )
             db.add(db_fraud)
-            
             audit_log = AuditLogModel(
                 action="quality_gate_rejected",
                 details=f"Cheque #{cheque_id} rejected by CTS-2010 Quality Gate: {quality.get('rejection_reason')}"
             )
             db.add(audit_log)
             db.commit()
-
-            # Record in cryptographic hash chain
             AuditChainService.append_entry(
                 db=db,
                 action="quality_gate_rejected",
@@ -312,6 +316,18 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory, triggered_by_user_
                 "type": "chequebook_not_issued",
                 "description": f"Customer '{customer.name}' (A/C: {customer.account_number}) has NOT been issued a chequebook by the bank",
                 "severity": "high"
+            })
+        # Step 7: Automated STP Suppression for Low Confidence / Marginal Quality
+        # CTS-2010 compliance: If calibrated OCR confidence < 0.65 or quality indicates review needed,
+        # suppress automated approval and route to human review queue.
+        if requires_review and fraud_result["decision"] == "approve":
+            fraud_result["decision"] = "flag"
+            if fraud_result["risk_level"] == "low":
+                fraud_result["risk_level"] = "medium"
+            suspicious.append({
+                "type": "low_confidence_review_required",
+                "description": f"STP approval suppressed: Low OCR/Quality confidence requires human verification (calibrated_conf={calibrated_conf:.2f})",
+                "severity": "medium"
             })
 
         fraud_result["suspicious_regions"] = json.dumps(suspicious)
@@ -675,6 +691,9 @@ async def get_cheque_details(cheque_id: int, db: Session = Depends(get_db)):
             "audit_hash": fraud_analysis.audit_hash,
             "signature_similarity": fraud_analysis.signature_similarity,
             "ela_score": fraud_analysis.ela_score,
+            "cross_account_risk": fraud_analysis.cross_account_risk,
+            "shap_values": json.loads(fraud_analysis.shap_values) if fraud_analysis.shap_values else None,
+            "feature_vector": json.loads(fraud_analysis.feature_vector) if fraud_analysis.feature_vector else None,
             "forensic_details": json.loads(fraud_analysis.forensic_details) if fraud_analysis.forensic_details else {}
         } if fraud_analysis else None
     }
@@ -964,6 +983,19 @@ async def submit_review_decision(
         },
         audit_log_id=audit_log.id
     )
+
+    # Record auditor feedback for model drift monitoring (research contribution).
+    # Captures model_decision vs auditor_decision so DriftMonitorService can
+    # compute precision/recall and trigger retraining alerts weekly.
+    if fraud_analysis:
+        DriftMonitorService.record_feedback(
+            db=db,
+            cheque_id=cheque_id,
+            model_decision=fraud_analysis.decision,
+            model_score=float(fraud_analysis.fraud_score),
+            auditor_decision=decision,
+            auditor_id=reviewer_id,
+        )
 
     return await get_cheque_details(cheque_id, db)
 

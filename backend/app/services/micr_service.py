@@ -260,10 +260,18 @@ class MICRService:
 
         txn_desc = self.CTS_TRANSACTION_CODES.get(transaction_code, "Standard Transaction") if transaction_code else None
 
-        # Experimental Mod-10 Luhn check on MICR digits (for research feature vector)
-        chk_code = self._luhn_check(micr_code) or self._luhn_check(account_number)
-        checksum_valid = chk_code if chk_code is not None else True
-        checksum_warning = False  # Research feature: recorded for feature vector without false rejections
+        # Mod-10 (Luhn) integrity check on MICR digits — CTS-2010 research feature.
+        # Checks both the 9-digit MICR code and account number.
+        # A failed checksum adds +12 to the fraud_penalty and sets micr_checksum_valid=False
+        # in the XGBoost feature vector (feature index 5: micr_checksum_valid).
+        chk_micr = self._luhn_check(micr_code)
+        chk_acct = self._luhn_check(account_number)
+        # Prefer MICR code result; fall back to account number; None means indeterminate
+        checksum_valid = chk_micr if chk_micr is not None else (chk_acct if chk_acct is not None else True)
+        checksum_warning = (checksum_valid is False)  # True only if we have digits and they fail
+        if checksum_warning:
+            warnings.append("MICR Mod-10 Luhn checksum FAILED — possible MICR band alteration")
+            fraud_penalty += 12.0
 
         return {
             "is_valid": is_valid,

@@ -125,9 +125,52 @@ def test_audit_hash_chain():
     finally:
         db.close()
 
+def test_drift_monitor():
+    print("=== Testing DriftMonitorService ===")
+    from app.services.drift_monitor_service import DriftMonitorService
+    from app.models.cheque import Cheque
+    db = SessionLocal()
+    try:
+        # Create a mock cheque if needed or get existing
+        cheque = db.query(Cheque).first()
+        ch_id = cheque.id if cheque else 1
+
+        # Record test agreements and overrides
+        DriftMonitorService.record_feedback(
+            db=db,
+            cheque_id=ch_id,
+            model_decision="approve",
+            model_score=15.0,
+            auditor_decision="approve",
+            auditor_id="test_auditor_1"
+        )
+        DriftMonitorService.record_feedback(
+            db=db,
+            cheque_id=ch_id,
+            model_decision="approve",
+            model_score=25.0,
+            auditor_decision="reject",  # Override!
+            auditor_id="test_auditor_2"
+        )
+
+        metrics = DriftMonitorService.compute_metrics(db, days=1)
+        print(f"  Drift Metrics computed: total={metrics['total_reviewed']}, overrides={metrics['override_count']}")
+        print(f"  Override Rate: {metrics['override_rate']*100:.1f}%, Drift Alert: {metrics['drift_alert']}")
+        print(f"  Drift Message: {metrics['drift_message']}")
+        assert metrics["total_reviewed"] >= 2
+        assert "override_rate" in metrics
+
+        log_entries = DriftMonitorService.get_feedback_log(db, days=1, limit=5)
+        print(f"  Retrieved {len(log_entries)} feedback log entries.")
+        print("  [PASS] DriftMonitorService verified.\n")
+    finally:
+        db.close()
+
 if __name__ == "__main__":
     test_quality_gate()
     test_micr_luhn()
     test_positive_pay()
     test_audit_hash_chain()
-    print("ALL PHASE 1 RESEARCH FEATURES PASSED TESTS SUCCESSFULLY!")
+    test_drift_monitor()
+    print("ALL RESEARCH NOVELTY & CTS-2010 FEATURES PASSED TESTS SUCCESSFULLY!")
+

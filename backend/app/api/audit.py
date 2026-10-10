@@ -47,3 +47,33 @@ async def verify_audit_hash_chain(
     from ..services.audit_chain_service import AuditChainService
     return AuditChainService.verify_chain_integrity(db)
 
+
+@router.get("/drift-metrics")
+async def get_drift_metrics(
+    days: int = 7,
+    user: Dict[str, Any] = Depends(require_role(ROLE_AUDITOR, ROLE_SUPERVISOR)),
+    db: Session = Depends(get_db)
+):
+    """
+    Model Drift Monitoring & Performance Metrics (Research Component).
+    Calculates precision, recall, F1-score, confusion matrix, and auditor override rates.
+    Triggers drift alert if override rate > 15%.
+    """
+    from ..services.drift_monitor_service import DriftMonitorService
+    return DriftMonitorService.compute_metrics(db, days=days)
+
+
+@router.get("/drift-feedback")
+async def get_drift_feedback_log(
+    days: int = 30,
+    limit: int = 100,
+    user: Dict[str, Any] = Depends(require_role(ROLE_AUDITOR, ROLE_SUPERVISOR)),
+    db: Session = Depends(get_db)
+):
+    """
+    Retrieve logged auditor feedback rows for model drift tracking and retraining.
+    """
+    from ..services.drift_monitor_service import DriftMonitorService
+    return DriftMonitorService.get_feedback_log(db, days=days, limit=limit)
+
+
