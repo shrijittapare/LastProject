@@ -3,7 +3,7 @@ Enhanced Signature Verification Engine — Phase 1 & Phase 3 Integration.
 
 Techniques:
   - Bank-template-aware signature ROI extraction
-  - Horizontal printed guideline suppression
+  - Name-anchored smart auto-crop (keeps signature + name, drops everything below name)
   - Tight ink bounding-box auto-crop
   - SSIM structural similarity
   - ORB keypoint matching (Hamming BFMatcher)
@@ -139,9 +139,19 @@ class SignatureService:
 
     def isolate_signature_crop(self, img: np.ndarray) -> np.ndarray:
         """
-        Isolate the actual handwritten signature strokes from a raw cheque/specimen ROI,
-        removing surrounding margins and printed text like account holder names or
-        'Please sign above' guidelines.
+        Isolate the handwritten signature strokes + account holder name from a cheque ROI.
+
+        CTS-2010 cheque layout (bottom of signature box):
+          [signature strokes]
+          [printed guideline / 'Please sign above' line]
+          [account holder name — printed text]      <-- we INCLUDE up to here
+          [margin / MICR zone below]                <-- we EXCLUDE this
+
+        Strategy:
+          1. Detect the lowest dense horizontal ink band = the printed name row.
+          2. Clip the crop at that row (inclusive), discarding everything below.
+          3. Within the kept region, do a contour-based tight crop to remove
+             blank top/side margins.
         """
         if img is None or img.size == 0:
             return img
@@ -152,19 +162,74 @@ class SignatureService:
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img.copy()
         smooth = cv2.bilateralFilter(gray, 5, 50, 50)
         _, mask = cv2.threshold(smooth, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        kernel_open = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel_open)
 
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        # ------------------------------------------------------------------
+        # Step 1: Detect the printed name band and cut everything after it.
+        #
+        # CTS-2010 cheque signature box layout (top -> bottom):
+        #   [signature strokes]        <- keep
+        #   [account holder NAME]      <- keep (first text cluster in bottom zone)
+        #   [gap]
+        #   ["Please sign above" text] <- CUT from here
+        #   [blank margin]             <- CUT
+        #
+        # Strategy: horizontal projection in the bottom 55% of the ROI.
+        # Find text clusters (consecutive rows above threshold).
+        # The FIRST (topmost) cluster = the name line.
+        # Cut at the BOTTOM of that first cluster + small padding.
+        # Everything below (including "Please sign above") is excluded.
+        # ------------------------------------------------------------------
+        bottom_start = int(h * 0.45)          # look in the lower 55%
+        proj = np.sum(mask[bottom_start:, :], axis=1).astype(np.float32)
+
+        # Smooth to merge adjacent text rows into single peaks
+        proj_smooth = np.convolve(proj, np.ones(5) / 5, mode='same')
+
+        name_band_bottom = h   # default: keep full height
+        if proj_smooth.max() > 0:
+            threshold = proj_smooth.max() * 0.20
+            active_rows = np.where(proj_smooth > threshold)[0]
+            if active_rows.size > 0:
+                # Find clusters: groups of consecutive active rows with no gap > 8px
+                clusters = []
+                cluster = [int(active_rows[0])]
+                for i in range(1, len(active_rows)):
+                    if active_rows[i] - active_rows[i - 1] <= 8:
+                        cluster.append(int(active_rows[i]))
+                    else:
+                        clusters.append(cluster)
+                        cluster = [int(active_rows[i])]
+                clusters.append(cluster)
+
+                if clusters:
+                    # Take the FIRST cluster = the name band (topmost text in bottom zone)
+                    first_cluster_bottom = int(clusters[0][-1]) + bottom_start
+                    # Cut just after the name band, drop "Please sign above" and below
+                    name_band_bottom = min(h, first_cluster_bottom + 8)
+
+        # Clip the mask and image to [0 .. name_band_bottom]
+        mask_clipped = mask[:name_band_bottom, :]
+        img_clipped  = img[:name_band_bottom, :]
+        hc, wc = img_clipped.shape[:2]
+
+        if hc < 20 or wc < 20:
+            return img   # safety: nothing useful left, return original
+
+        # ------------------------------------------------------------------
+        # Step 2: Contour-based tight crop within the clipped region to
+        # remove blank top/side margins (same as original logic).
+        # ------------------------------------------------------------------
+        contours, _ = cv2.findContours(mask_clipped, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
-            return img
+            return img_clipped
 
         areas = [cv2.contourArea(c) for c in contours]
         max_a = max(areas) if areas else 0
         if max_a < 40:
-            return img
+            return img_clipped
 
-        # The signature contour is dominant in area; include connected signature strokes
         sig_contours = [c for c in contours if cv2.contourArea(c) > max_a * 0.2]
         if not sig_contours:
             sig_contours = [contours[np.argmax(areas)]]
@@ -174,11 +239,11 @@ class SignatureService:
         pad = 8
         x1 = max(0, x - pad)
         y1 = max(0, y - pad)
-        x2 = min(w, x + bw + pad)
-        y2 = min(h, y + bh + pad)
+        x2 = min(wc, x + bw + pad)
+        y2 = min(hc, y + bh + pad)
         if (y2 - y1) >= 20 and (x2 - x1) >= 20:
-            return img[y1:y2, x1:x2]
-        return img
+            return img_clipped[y1:y2, x1:x2]
+        return img_clipped
 
     def tight_ink_crop(self, binary: np.ndarray) -> np.ndarray:
         """

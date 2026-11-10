@@ -26,8 +26,17 @@ class FraudService:
         self.micr_service = MICRService()
         self.xgb_scorer = XGBoostFraudScorer()
         self.fraud_keywords = [
-            "alter", "change", "modify", "overwrite", "correction",
-            "cancel", "duplicate", "sample", "specimen", "void", "test"
+            "specimen", "void", "test",
+            # Note: 'cancel' and 'sample' removed from simple list — matched with context below
+            # to avoid false positives from 'AC/PAYEE ONLY' crossing instructions
+        ]
+        # Context-aware high-risk terms requiring full-word boundary matching
+        self.context_keywords = [
+            r'\bcancel(?:led)?\b',
+            r'\bsample\b',
+            r'\balter(?:ed|ation)?\b',
+            r'\boverwrite\b',
+            r'\bduplicate\b',
         ]
 
     def analyze_fraud(
@@ -207,13 +216,28 @@ class FraudService:
                 "severity": "medium"
             })
 
-        # Fraud / Void keywords
+        # Fraud / Void keywords — simple list
         for keyword in self.fraud_keywords:
             if keyword in text:
                 fraud_score += 20.0
                 suspicious_regions.append({
                     "type": "suspicious_keyword",
                     "description": f"Found high-risk indicator term: '{keyword.upper()}'",
+                    "severity": "high"
+                })
+                break
+
+        # Context-aware keyword matching (word-boundary, avoids AC/PAYEE false positives)
+        import re as _re
+        for kw_pattern in self.context_keywords:
+            if _re.search(kw_pattern, text, _re.IGNORECASE):
+                # Skip if the match is embedded in legitimate crossing instructions
+                if 'payee' in text and 'acpayee' in text.replace(' ', '').replace('/', ''):
+                    continue
+                fraud_score += 20.0
+                suspicious_regions.append({
+                    "type": "suspicious_keyword",
+                    "description": f"Found high-risk indicator matching pattern: '{kw_pattern}'",
                     "severity": "high"
                 })
                 break

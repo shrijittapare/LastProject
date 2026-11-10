@@ -30,6 +30,85 @@ function saveOfflineQueue(queue) {
   }
 }
 
+let staticServer = null;
+
+function checkUrlAvailable(url, timeoutMs = 600) {
+  return new Promise((resolve) => {
+    try {
+      const req = http.get(url, (res) => {
+        resolve(res.statusCode >= 200 && res.statusCode < 400);
+      });
+      req.on('error', () => resolve(false));
+      req.setTimeout(timeoutMs, () => {
+        req.destroy();
+        resolve(false);
+      });
+    } catch (_) {
+      resolve(false);
+    }
+  });
+}
+
+function startStaticServer(distPath) {
+  return new Promise((resolve, reject) => {
+    if (staticServer) {
+      const addr = staticServer.address();
+      if (addr && addr.port) return resolve(addr.port);
+    }
+
+    const mimeTypes = {
+      '.html': 'text/html; charset=UTF-8',
+      '.js': 'application/javascript; charset=UTF-8',
+      '.css': 'text/css; charset=UTF-8',
+      '.json': 'application/json; charset=UTF-8',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.svg': 'image/svg+xml',
+      '.ico': 'image/x-icon',
+      '.woff2': 'font/woff2',
+      '.woff': 'font/woff',
+      '.ttf': 'font/ttf'
+    };
+
+    const server = http.createServer((req, res) => {
+      let cleanUrl = req.url.split('?')[0];
+      let safePath = path.normalize(decodeURI(cleanUrl)).replace(/^(\.\.[\/\\])+/, '');
+      if (safePath === '/' || safePath === '\\') safePath = '/index.html';
+      const filePath = path.join(distPath, safePath);
+
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+        const ext = path.extname(filePath).toLowerCase();
+        res.writeHead(200, {
+          'Content-Type': mimeTypes[ext] || 'application/octet-stream',
+          'Access-Control-Allow-Origin': '*'
+        });
+        fs.createReadStream(filePath).pipe(res);
+      } else {
+        const indexPath = path.join(distPath, 'index.html');
+        if (fs.existsSync(indexPath)) {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=UTF-8',
+            'Access-Control-Allow-Origin': '*'
+          });
+          fs.createReadStream(indexPath).pipe(res);
+        } else {
+          res.writeHead(404);
+          res.end('Not Found');
+        }
+      }
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      staticServer = server;
+      resolve(server.address().port);
+    });
+
+    server.on('error', (err) => reject(err));
+  });
+}
+
 function createWindow() {
   const iconPath = path.join(__dirname, 'assets', 'icon.png');
   const iconExists = fs.existsSync(iconPath);
@@ -40,6 +119,8 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 700,
     title: 'Cheque Fraud Detection - Desktop Station',
+    backgroundColor: '#0f172a',
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -49,19 +130,34 @@ function createWindow() {
     ...(iconExists && { icon: iconPath })
   });
 
-  const isDev = !app.isPackaged || process.env.NODE_ENV === 'development';
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    mainWindow.focus();
+  });
 
-  if (isDev) {
-    mainWindow.loadURL('http://localhost:5173').catch((err) => {
-      console.warn('Could not connect to Vite dev server, falling back to dist/index.html:', err);
-      mainWindow.loadFile(path.join(__dirname, '../frontend/dist/index.html'));
-    });
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '../frontend/dist/index.html'));
-  }
+  const distPath = path.join(__dirname, '../frontend/dist');
 
-  mainWindow.show();
-  mainWindow.focus();
+  // Check if live Vite dev server is running on port 5173
+  checkUrlAvailable('http://localhost:5173').then(async (isViteRunning) => {
+    if (isViteRunning) {
+      console.log('[Electron] Live Vite dev server detected at http://localhost:5173');
+      mainWindow.loadURL('http://localhost:5173');
+    } else {
+      if (fs.existsSync(path.join(distPath, 'index.html'))) {
+        try {
+          const port = await startStaticServer(distPath);
+          console.log(`[Electron] Vite dev server not running. Serving production build at http://127.0.0.1:${port}`);
+          mainWindow.loadURL(`http://127.0.0.1:${port}`);
+        } catch (serverErr) {
+          console.warn('[Electron] Static server failed, falling back to file protocol:', serverErr);
+          mainWindow.loadFile(path.join(distPath, 'index.html'));
+        }
+      } else {
+        console.warn('[Electron] Neither Vite dev server nor dist/index.html found. Please run "npm run build" in frontend.');
+        mainWindow.loadURL('http://localhost:5173').catch(() => {});
+      }
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -83,6 +179,14 @@ app.on('window-all-closed', () => {
     app.quit();
   }
 });
+
+app.on('before-quit', () => {
+  if (staticServer) {
+    try { staticServer.close(); } catch (_) {}
+    staticServer = null;
+  }
+});
+
 
 // -------------------------------------------------------------
 // SECURE IPC HANDLERS

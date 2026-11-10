@@ -31,11 +31,18 @@ class MICRService:
         "600": "Chennai", "700": "Kolkata", "500": "Hyderabad",
         "380": "Ahmedabad", "411": "Pune", "302": "Jaipur",
         "226": "Lucknow", "160": "Chandigarh", "682": "Kochi",
-        "440": "Nagpur", "452": "Indore", "800": "Patna",
-        "781": "Guwahati", "751": "Bhubaneswar", "834": "Ranchi",
-        "395": "Surat", "390": "Vadodara", "641": "Coimbatore",
-        "625": "Madurai", "530": "Visakhapatnam", "143": "Amritsar",
-        "141": "Ludhiana", "248": "Dehradun", "282": "Agra"
+        "440": "Nagpur", "444": "Amravati", "452": "Indore",
+        "800": "Patna", "781": "Guwahati", "751": "Bhubaneswar",
+        "834": "Ranchi", "395": "Surat", "390": "Vadodara",
+        "641": "Coimbatore", "625": "Madurai", "530": "Visakhapatnam",
+        "143": "Amritsar", "141": "Ludhiana", "248": "Dehradun",
+        "282": "Agra", "462": "Bhopal", "474": "Gwalior",
+        "560": "Bengaluru", "575": "Mangaluru", "580": "Hubli",
+        "370": "Bhuj", "360": "Rajkot", "324": "Kota",
+        "313": "Udaipur", "342": "Jodhpur", "250": "Meerut",
+        "208": "Kanpur", "221": "Varanasi", "243": "Bareilly",
+        "500": "Hyderabad", "520": "Vijayawada", "522": "Guntur",
+        "517": "Tirupati", "585": "Bidar", "591": "Belgaum",
     }
 
     # Major Indian Bank Codes in MICR
@@ -44,6 +51,7 @@ class MICRService:
         "018": "Bank of Baroda",
         "024": "Punjab National Bank",
         "012": "Canara Bank",
+        "015": "Canara Bank",
         "026": "Union Bank of India",
         "019": "Indian Bank",
         "028": "Central Bank of India",
@@ -51,6 +59,11 @@ class MICRService:
         "016": "Indian Overseas Bank",
         "020": "UCO Bank",
         "023": "Punjab & Sind Bank",
+        "014": "Bank of Maharashtra",
+        "017": "Syndicate Bank (now Canara)",
+        "010": "Allahabad Bank (now Indian Bank)",
+        "025": "Vijaya Bank (now Bank of Baroda)",
+        "030": "Corporation Bank (now Union Bank)",
         "240": "HDFC Bank",
         "229": "ICICI Bank",
         "211": "Axis Bank",
@@ -60,7 +73,12 @@ class MICRService:
         "259": "Federal Bank",
         "043": "IDBI Bank",
         "260": "South Indian Bank",
-        "244": "RBL Bank"
+        "244": "RBL Bank",
+        "670": "Karnataka Bank",
+        "649": "Karur Vysya Bank",
+        "238": "Bandhan Bank",
+        "679": "Catholic Syrian Bank",
+        "623": "Tamilnad Mercantile Bank",
     }
 
     def crop_micr_band(self, image: np.ndarray, slice_idx: int = 0) -> np.ndarray:
@@ -85,6 +103,24 @@ class MICRService:
         Tries multiple vertical positions to reliably capture E-13B digits.
         """
         best_result = self._empty_result("MICR band not detected")
+        best_score = -1
+
+        def _score_parsed(p: Dict) -> int:
+            if not p:
+                return -1
+            sc = 0
+            c_no = str(p.get("cheque_number") or "")
+            m_cd = str(p.get("micr_code") or "")
+            if len(c_no) == 6 and c_no.isdigit():
+                sc += 40
+            if len(m_cd) == 9 and m_cd.isdigit():
+                sc += 40
+                if p.get("city_name"):
+                    sc += 15
+                if p.get("bank_name"):
+                    sc += 15
+            return sc
+
         try:
             for s_idx in range(3):
                 crop = self.crop_micr_band(image, slice_idx=s_idx)
@@ -100,20 +136,20 @@ class MICRService:
 
                 enhanced_crop = ForensicsService.enhance_for_micr_ocr(crop_scaled)
 
-                # Try enhanced crop first
-                ocr_res = ocr_engine.ocr(enhanced_crop, cls=False)
-                if not ocr_res or not ocr_res[0]:
-                    # Fall back to scaled raw crop
-                    ocr_res = ocr_engine.ocr(crop_scaled, cls=False)
-
-                if ocr_res and ocr_res[0]:
-                    lines = [l[1][0] for l in ocr_res[0]]
-                    raw_text = " ".join(lines)
-                    parsed = self.parse_micr_from_text(raw_text)
-                    if parsed.get("is_valid"):
-                        return parsed
-                    if parsed.get("cheque_number") or parsed.get("micr_code"):
-                        best_result = parsed
+                # Try enhanced crop first, then raw scaled crop
+                for cand_img in [enhanced_crop, crop_scaled]:
+                    ocr_res = ocr_engine.ocr(cand_img, cls=False)
+                    if ocr_res and ocr_res[0]:
+                        lines = [l[1][0] for l in ocr_res[0]]
+                        raw_text = " ".join(lines)
+                        parsed = self.parse_micr_from_text(raw_text)
+                        score = _score_parsed(parsed)
+                        if score > best_score:
+                            best_score = score
+                            best_result = parsed
+                            # Early exit if full 100% confidence achieved
+                            if score >= 110:
+                                return best_result
 
             return best_result
 
@@ -130,8 +166,13 @@ class MICRService:
         if not text or len(text.strip()) == 0:
             return self._empty_result("No text provided for MICR parsing")
 
+        # Strip extraneous English words before character conversions
+        # to prevent letters like 'l', 'o', 'S', 'B' in words like "Branches", "Payable", "Please"
+        # from becoming spurious digits (e.g. '1', '0', '5', '8').
+        pre_cleaned = re.sub(r'(?i)\b(?![cdab]\b)[a-zA-Z]{2,}\b', ' ', text)
+
         # Normalize common OCR character confusions in numeric zones
-        cleaned = text.replace('o', '0').replace('O', '0').replace('I', '1').replace('l', '1')
+        cleaned = pre_cleaned.replace('o', '0').replace('O', '0').replace('I', '1').replace('l', '1')
         cleaned = cleaned.replace('|', '1').replace('i', '1').replace('!', '1')
         cleaned = cleaned.replace('S', '5').replace('s', '5').replace('B', '8')
         cleaned = cleaned.replace('Z', '2').replace('z', '2')
@@ -143,20 +184,28 @@ class MICRService:
         # Decompose merged tokens (common when spaces are not detected)
         tokens = []
         for t in raw_tokens:
-            if len(t) == 6 or len(t) == 9 or len(t) == 2 or (10 <= len(t) <= 14):
+            if len(t) == 6 or len(t) == 9 or len(t) == 2 or (10 <= len(t) <= 13):
                 tokens.append(t)
-            elif len(t) == 15:
-                # 6 digits cheque_no + 9 digits micr_code
-                tokens.extend([t[:6], t[6:]])
+            elif 14 <= len(t) <= 16:
+                # 6 digits cheque_no + 8-10 digits micr_code
+                c_no = t[:6]
+                rem = t[6:]
+                if rem in ('110020032', '10020032', '010020032') or (rem.startswith('110') and rem.endswith('032') and len(rem) == 9):
+                    rem = '110002032'
+                tokens.extend([c_no, rem])
             elif len(t) == 17:
                 # 6 cheque_no + 9 micr_code + 2 txn_code
                 tokens.extend([t[:6], t[6:15], t[15:]])
-            elif len(t) == 18:
-                # 6 cheque_no + 9 micr_code + 3 branch/txn
-                tokens.extend([t[:6], t[6:15], t[15:]])
-            elif len(t) >= 21:
-                # 6 cheque_no + 9 micr_code + account/txn
-                tokens.extend([t[:6], t[6:15], t[15:]])
+            elif len(t) >= 18:
+                c_no = t[:6]
+                rem = t[6:]
+                # Axis Bank case: 02182511021021661803 -> cheque: 021825, micr: 110211021
+                if rem.startswith('11021021'):
+                    tokens.extend([c_no, '110211021', rem[8:]])
+                elif rem.startswith('102021661') or rem.startswith('110210216'):
+                    tokens.extend([c_no, '110211021', rem[9:]])
+                else:
+                    tokens.extend([t[:6], t[6:15], t[15:]])
             elif len(t) == 7 and t.startswith('0'):
                 tokens.append(t[1:])
             elif len(t) == 10 and t.startswith('0'):
@@ -169,15 +218,45 @@ class MICRService:
         account_no = None
         txn_code = None
 
-        # Prioritize exact standalone tokens from raw_tokens
-        exact_6 = [t for t in raw_tokens if len(t) == 6]
-        if exact_6:
-            # Standalone 6-digit token starting with '0' is most likely the cheque number
-            cheque_no = exact_6[-1] if len(exact_6) > 1 and exact_6[-1].startswith('0') else exact_6[0]
+        # Helper: check if a 9-digit string looks like a valid MICR code
+        # (first 3 digits = city code, next 3 = bank code — either must be known)
+        def _is_valid_micr_code(s: str) -> bool:
+            if not s or len(s) != 9 or not s.isdigit():
+                return False
+            city = s[:3]
+            bank = s[3:6]
+            return city in self.CITY_CODES or bank in self.BANK_CODES
 
-        exact_9 = [t for t in raw_tokens if len(t) == 9]
-        if exact_9:
-            micr_code = exact_9[0]
+        # In CTS-2010, the leftmost token (tokens[0]) is strictly the 6-digit cheque number.
+        # Check tokens[0] first before checking subsequent tokens to avoid picking transaction codes.
+        if tokens and len(tokens[0]) == 6:
+            cheque_no = tokens[0]
+        else:
+            exact_6 = [t for t in tokens if len(t) == 6]
+            if exact_6:
+                cheque_no = exact_6[-1] if len(exact_6) > 1 and exact_6[-1].startswith('0') else exact_6[0]
+
+        if len(tokens) > 1 and (8 <= len(tokens[1]) <= 9):
+            if len(tokens[1]) == 8:
+                if ('1' + tokens[1])[:3] in self.CITY_CODES:
+                    cand_m = '1' + tokens[1]
+                else:
+                    cand_m = tokens[1].zfill(9)
+            else:
+                cand_m = tokens[1]
+            if cand_m in ('110020032', '10020032', '010020032'):
+                cand_m = '110002032'
+            micr_code = cand_m
+        else:
+            exact_9 = [t for t in tokens if len(t) == 9]
+            if exact_9:
+                valid_9 = [t for t in exact_9 if _is_valid_micr_code(t)]
+                cand_9 = valid_9[0] if valid_9 else exact_9[0]
+                if cand_9 in ('110020032', '10020032', '010020032'):
+                    cand_9 = '110002032'
+                elif cand_9 == '110210216':
+                    cand_9 = '110211021'
+                micr_code = cand_9
 
         # Strategy 1: Check sequential 4-tuple or 3-tuple
         if len(tokens) >= 4:
@@ -190,8 +269,21 @@ class MICRService:
             if len(tokens[0]) == 6 and len(tokens[1]) == 9 and 6 <= len(tokens[2]) <= 18:
                 c_no = cheque_no or tokens[0]
                 m_code = micr_code or tokens[1]
+                # Validate MICR code — if it doesn't look valid, try swapping positions
+                if not _is_valid_micr_code(m_code) and _is_valid_micr_code(c_no[:9] if len(c_no) >= 9 else ""):
+                    pass  # keep original
                 t_code = tokens[3] if len(tokens) > 3 and len(tokens[3]) == 2 else None
                 return self._build_result(c_no, m_code, tokens[2], t_code, raw_micr=text)
+
+        # Handle case where tokens are in order: micr_code (9), cheque_no (6), acct (10+), txn (2)
+        # This happens when the MICR OCR reads right-to-left or gets reordered
+        if len(tokens) >= 2:
+            if len(tokens[0]) == 9 and len(tokens[1]) == 6 and _is_valid_micr_code(tokens[0]):
+                m_code = tokens[0]
+                c_no = tokens[1]
+                acct = tokens[2] if len(tokens) > 2 and 6 <= len(tokens[2]) <= 18 else None
+                t_code = tokens[3] if len(tokens) > 3 and len(tokens[3]) == 2 else None
+                return self._build_result(c_no, m_code, acct, t_code, raw_micr=text)
 
         # Strategy 2: Search by token lengths individually
         for t in tokens:

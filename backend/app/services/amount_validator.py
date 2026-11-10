@@ -56,6 +56,7 @@ class AmountValidator:
         'thou': 'thousand', 'thous': 'thousand', 'thsnd': 'thousand',
         'hunderd': 'hundred', 'hundered': 'hundred', 'hundrd': 'hundred', 'hndrd': 'hundred',
         'lacs': 'lakh', 'lac': 'lakh', 'lakhs': 'lakh', 'laks': 'lakh', 'lahk': 'lakh',
+        'larh': 'lakh', 'larhs': 'lakh',
         'crores': 'crore', 'cror': 'crore', 'krore': 'crore', 'kror': 'crore',
         'twenty': 'twenty', 'twnty': 'twenty', 'twetny': 'twenty',
         'thirty': 'thirty', 'thrty': 'thirty', 'thirtee': 'thirty',
@@ -164,8 +165,12 @@ class AmountValidator:
         if any(dp in lower_raw for dp in cls.DISCLAIMER_PHRASES):
             return None
 
+        # Normalize hyphens between number words (e.g. "Ninety-Five" → "Ninety Five")
+        # Real cheques frequently use hyphenated compound numbers
+        text_normalized = re.sub(r'(?<=[a-zA-Z])-(?=[a-zA-Z])', ' ', text)
+
         # Clean string and expand concatenated tokens
-        raw_tokens = cls._split_concatenated_tokens(text)
+        raw_tokens = cls._split_concatenated_tokens(text_normalized)
         if not raw_tokens:
             return None
 

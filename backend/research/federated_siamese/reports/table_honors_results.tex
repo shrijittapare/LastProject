@@ -1,0 +1,15 @@
+\begin{table}[htbp]
+\centering
+\caption{Quantitative Comparison of Signature Verification Baselines under Non-IID Banking Silos}
+\label{tab:fl_siamese_results}
+\begin{tabular}{lcccc}
+\hline
+\textbf{Architecture / Setting} & \textbf{Privacy Preserved?} & \textbf{EER (\%)} & \textbf{AUC} & \textbf{Regulatory Status} \\
+\hline
+1. Isolated Silos (Local Only) & Preserved & 19.44\% & 0.9198 & DPDP / GDPR Compliant \\
+2. Centralized Model (Upper Bound) & Violated & 19.44\% & 0.9393 & Illegal under Banking Secrecy \\
+3. Federated Siamese (FedAvg) & Preserved & 18.06\% & 0.8773 & DPDP / GDPR Compliant \\
+4. Federated Siamese (Proposed FedProx) & Preserved & 19.44\% & 0.8657 & DPDP / GDPR Compliant \\
+\hline
+\end{tabular}
+\end{table}

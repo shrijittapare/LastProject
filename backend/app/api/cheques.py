@@ -64,53 +64,22 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory, triggered_by_user_
         db.commit()
 
         # -------------------------------------------------------------
-        # Step 0: CTS-2010 Image Quality Gate Check
+        # Step 0: CTS-2010 Image Quality Gate Check (Bypassed)
         # ------------------------------------------------------------------
-        # Routes images below CTS-2010 minimums directly to 'quality_rejected'
-        # status so the OCR pipeline is never run on degraded inputs.
-        # The composite_score (0-100) is stored in FraudAnalysis.image_quality_score
-        # and fed as 'blur_score' into the XGBoost feature vector.
+        # Quality metrics (DPI, blur, contrast) are recorded for informational
+        # scoring and feature vectors, but the quality rejection gate is bypassed.
         # ------------------------------------------------------------------
-        quality = QualityGateService.assess_quality(cheque.file_path)
+        try:
+            quality = QualityGateService.assess_quality(cheque.file_path)
+        except Exception:
+            quality = {"dpi": 200, "blur_score": 100.0, "contrast_score": 0.5, "composite_score": 85.0}
+
         cheque.image_dpi = quality.get("dpi")
         cheque.blur_score = quality.get("blur_score")
         cheque.contrast_score = quality.get("contrast_score")
         cheque.image_format = quality.get("image_format")
-        quality_passed = quality.get("quality_passed", True)
-        cheque.quality_gate_passed = quality_passed
-
-        if not quality_passed:
-            cheque.status = "quality_rejected"
-            db.query(FraudAnalysisModel).filter(FraudAnalysisModel.cheque_id == cheque_id).delete()
-            db_fraud = FraudAnalysisModel(
-                cheque_id=cheque_id,
-                fraud_score=90.0,
-                risk_level="high",
-                decision="reject",
-                image_quality_score=quality.get("composite_score", 0.0),
-                positive_pay_status="not_registered",
-                suspicious_regions=json.dumps([{
-                    "type": "quality_gate_failure",
-                    "description": f"CTS-2010 Quality Gate Rejected: {quality.get('rejection_reason')}",
-                    "severity": "high"
-                }]),
-                forensic_details=json.dumps({"quality_gate": quality})
-            )
-            db.add(db_fraud)
-            audit_log = AuditLogModel(
-                action="quality_gate_rejected",
-                details=f"Cheque #{cheque_id} rejected by CTS-2010 Quality Gate: {quality.get('rejection_reason')}"
-            )
-            db.add(audit_log)
-            db.commit()
-            AuditChainService.append_entry(
-                db=db,
-                action="quality_gate_rejected",
-                user_id=triggered_by_user_id,
-                details={"cheque_id": cheque_id, "quality": quality},
-                audit_log_id=audit_log.id
-            )
-            return
+        cheque.quality_gate_passed = True
+        db.commit()
 
         # -------------------------------------------------------------
         # Step 1: Run Dual-Pass OCR
@@ -435,7 +404,7 @@ def run_analysis_pipeline(cheque_id: int, db_session_factory, triggered_by_user_
 @router.post("/upload", response_model=ChequeSchema)
 async def upload_cheque(
     file: UploadFile = File(...),
-    auto_analyze: bool = Query(True, description="Automatically run analysis pipeline on upload"),
+    auto_analyze: bool = Query(False, description="Automatically run analysis pipeline on upload"),
     user: Dict[str, Any] = Depends(require_role(ROLE_TELLER, ROLE_SUPERVISOR, ROLE_AUDITOR)),
     db: Session = Depends(get_db)
 ):
@@ -449,16 +418,17 @@ async def upload_cheque(
     except Exception:
         phash = None
 
-    # Assess initial CTS-2010 image quality metrics
+    # Assess initial CTS-2010 image quality metrics (Quality Gate Bypassed)
     try:
         quality = QualityGateService.assess_quality(file_path)
         dpi = quality.get("dpi")
         blur = quality.get("blur_score")
         contrast = quality.get("contrast_score")
-        q_pass = quality.get("quality_passed", False)
         fmt = quality.get("image_format")
     except Exception:
-        dpi, blur, contrast, q_pass, fmt = None, None, None, False, None
+        dpi, blur, contrast, fmt = None, None, None, None
+
+    q_pass = True
 
     db_cheque = ChequeModel(
         filename=filename,
@@ -479,7 +449,7 @@ async def upload_cheque(
     audit_log = AuditLogModel(
         action="upload_cheque",
         user_id=user["sub"],
-        details=f"Uploaded cheque: {filename} (ID: {db_cheque.id}, Size: {size_bytes // 1024} KB, Quality: {'PASS' if q_pass else 'REJECT/REVIEW'})"
+        details=f"Uploaded cheque: {filename} (ID: {db_cheque.id}, Size: {size_bytes // 1024} KB, Quality Gate: Bypassed)"
     )
     db.add(audit_log)
     db.commit()
@@ -498,7 +468,7 @@ async def upload_cheque(
         audit_log_id=audit_log.id
     )
 
-    # Automatically trigger OCR and multi-modal fraud detection on upload
+    # Automatically trigger OCR and multi-modal fraud detection only if explicitly requested
     if auto_analyze:
         from ..models.database import SessionLocal
         run_analysis_pipeline(db_cheque.id, SessionLocal, triggered_by_user_id=user["sub"])

@@ -29,8 +29,8 @@ const ROLE_BADGE = {
   admin:      'bg-rose-100 text-rose-700 border-rose-200',
 };
 
-function App() {
-  const { isAuthenticated, name, role, username, logout, hasRole } = useAuth();
+function MainDashboard() {
+  const { name, role, username, logout, hasRole } = useAuth();
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [cheques, setCheques] = useState([]);
@@ -42,19 +42,13 @@ function App() {
   const [dashboardStats, setDashboardStats] = useState(null);
   const [loadingStats, setLoadingStats] = useState(false);
 
-  // ─── Auth gate ──────────────────────────────────────────────────────────────
-  if (!isAuthenticated) {
-    return <LoginPage />;
-  }
-
   // ─── Data loaders ───────────────────────────────────────────────────────────
-  // eslint-disable-next-line react-hooks/rules-of-hooks
   useEffect(() => {
     loadDashboardStats();
     loadCheques();
     // Only auditors/admins may load audit logs
     if (hasRole('auditor', 'admin')) loadAuditLogs();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const loadDashboardStats = async () => {
@@ -112,21 +106,8 @@ function App() {
     setLoading(true);
     setChequeDetails(null);
     try {
-      let details = await chequeAPI.getChequeDetails(id);
-      if (details?.cheque && details.cheque.status === 'pending') {
-        setAnalyzing(true);
-        try {
-          await chequeAPI.analyzeCheque(id);
-          details = await chequeAPI.getChequeDetails(id);
-          loadCheques();
-          loadDashboardStats();
-          if (hasRole('auditor', 'admin')) loadAuditLogs();
-        } catch (analysisErr) {
-          console.error('Analysis execution failed:', analysisErr);
-        } finally {
-          setAnalyzing(false);
-        }
-      }
+      // Just load cheque details without automatically triggering analysis
+      const details = await chequeAPI.getChequeDetails(id);
       setChequeDetails(details);
       setSelectedCheque(details?.cheque || null);
     } catch (error) {
@@ -143,6 +124,7 @@ function App() {
       await chequeAPI.analyzeCheque(selectedCheque.id);
       const details = await chequeAPI.getChequeDetails(selectedCheque.id);
       setChequeDetails(details);
+      setSelectedCheque(details?.cheque || null);
       loadCheques();
       loadDashboardStats();
       if (hasRole('auditor', 'admin')) loadAuditLogs();
@@ -390,6 +372,16 @@ function App() {
       </div>
     </div>
   );
+}
+
+function App() {
+  const { isAuthenticated } = useAuth();
+
+  if (!isAuthenticated) {
+    return <LoginPage />;
+  }
+
+  return <MainDashboard />;
 }
 
 export default App;

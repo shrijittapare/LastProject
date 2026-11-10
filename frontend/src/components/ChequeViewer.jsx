@@ -824,6 +824,19 @@ const ChequeViewer = ({ cheque, ocrResult, fraudAnalysis, onUpdate }) => {
         </div>
       </div>
 
+      {/* Forensic Pipeline Pending State */}
+      {!effectiveFraudAnalysis && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 mx-auto mb-3 shadow-xs">
+            <Sparkles className="w-6 h-6" />
+          </div>
+          <h3 className="text-sm font-bold text-slate-800">Forensic Pipeline Ready</h3>
+          <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
+            This cheque is registered in the queue. Click <span className="font-semibold text-slate-800">"Run Forensic Pipeline"</span> in the top bar to initiate Dual-Pass OCR, MICR parsing, signature verification, and fraud analysis.
+          </p>
+        </div>
+      )}
+
       {/* Streamlined Forensic Risk & Integrity Center */}
       {effectiveFraudAnalysis && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">

@@ -1,0 +1,122 @@
+[
+  {
+    "file": "0_0X8Z8EXF0mXUSLvB.jpg",
+    "score": 100,
+    "correct": 10,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.8993,
+    "calibrated_conf": 0.8269,
+    "template_used": "sbi"
+  },
+  {
+    "file": "1690887481.webp",
+    "score": 100,
+    "correct": 10,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.9185,
+    "calibrated_conf": 0.8495,
+    "template_used": "axis"
+  },
+  {
+    "file": "3fcf17655acc3d64c824ae94406234a6.jpg",
+    "score": 100,
+    "correct": 6,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.9255,
+    "calibrated_conf": 0.8581,
+    "template_used": "sbi"
+  },
+  {
+    "file": "cheque-book-printing-service-micr-cheque-for-banks-500x500-1 - Copy.webp",
+    "score": 100,
+    "correct": 1,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.9023,
+    "calibrated_conf": 0.8303,
+    "template_used": "_fallback"
+  },
+  {
+    "file": "images (1).jpg",
+    "score": 100,
+    "correct": 10,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.8499,
+    "calibrated_conf": 0.7753,
+    "template_used": "iob"
+  },
+  {
+    "file": "images - Copy.jpg",
+    "score": 100,
+    "correct": 8,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.8824,
+    "calibrated_conf": 0.8084,
+    "template_used": "icici"
+  },
+  {
+    "file": "LastAdsenseCheck - Copy - Copy.jpg",
+    "score": 100,
+    "correct": 6,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.8636,
+    "calibrated_conf": 0.7889,
+    "template_used": "citibank"
+  },
+  {
+    "file": "Raw-scanned-image-of-a-sample-cheque.jpg",
+    "score": 100,
+    "correct": 10,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.9145,
+    "calibrated_conf": 0.8446,
+    "template_used": "sbi"
+  },
+  {
+    "file": "sig_service_roi.png",
+    "score": 100,
+    "correct": 1,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.7682,
+    "calibrated_conf": 0.7018,
+    "template_used": "_fallback"
+  },
+  {
+    "file": "Union-Bank-Cheque-Sample-Printed-by-MoneyFlex-Cheque-Printing-Software - Copy - Copy.webp",
+    "score": 100,
+    "correct": 7,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.8919,
+    "calibrated_conf": 0.8186,
+    "template_used": "union_bank"
+  },
+  {
+    "file": "WhatsApp Image 2026-10-26 at 8.12.35 AM.jpeg",
+    "score": 100,
+    "correct": 10,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.8978,
+    "calibrated_conf": 0.8252,
+    "template_used": "canara"
+  },
+  {
+    "file": "WhatsApp Image 2026-10-26 at 8.27.24 PM.jpeg",
+    "score": 100,
+    "correct": 10,
+    "wrong": 0,
+    "issues": [],
+    "conf": 0.9289,
+    "calibrated_conf": 0.8625,
+    "template_used": "sbi"
+  }
+]

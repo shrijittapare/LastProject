@@ -55,55 +55,108 @@ class RegexEnsembleService:
         """
         Try each date pattern in confidence order, return first valid
         'DD/MM/YYYY' string. Validates day (1-31) and month (1-12).
+        Robust against CTS-2010 grid boxes, printed labels ('Valid for 3 months'),
+        and character confusions (e.g. 'O' for '0', 'l' for '1').
         """
         if not raw_text:
             return None
 
         # Strip common OCR noise around date zones
         text = re.sub(
-            r'(?i)\b(date|dd|mm|yyyy|yy|valid|for|months?|upto|only|d\s*d\s*m\s*m\s*y+)\b',
+            r'(?i)\b(valid\s+for\s+(?:three|\d+)\s+months\s+(?:only\s+)?(?:from\s+the\s+date\s+of\s+(?:issue|instrument))?|'
+            r'valid\s+for\s+three\s+months|valid\s+upto|instrument|cheque\s*no\.?:?\s*|'
+            r'date|dd|mm|yyyy|yy|valid|for|months?|upto|only|from\s+the|from|issue|'
+            r'd\s*d\s*m\s*m\s*y+|dommyy|ddmmyy|multi[- ]?city[a-z]*)\b',
             ' ', raw_text
         )
+        # Strip individual CTS-2010 box label tokens (D, M, Y standalone)
+        text = re.sub(r'(?<!\w)[DMY](?!\w)', ' ', text)
         text = " ".join(text.split())
 
-        for pattern, mode in cls._DATE_PATTERNS:
-            m = pattern.search(text)
-            if not m:
-                continue
+        def _evaluate_text(cand_text: str) -> Optional[str]:
+            # Priority 1: Check if 8 isolated single digits are present (e.g. from separated CTS-2010 grid boxes)
+            single_digits = re.findall(r'\b\d\b', cand_text)
+            if len(single_digits) == 8:
+                try:
+                    d = int(single_digits[0] + single_digits[1])
+                    mo = int(single_digits[2] + single_digits[3])
+                    y = int("".join(single_digits[4:8]))
+                    if 1 <= d <= 31 and 1 <= mo <= 12 and 1900 <= y <= 2100:
+                        return f"{d:02d}/{mo:02d}/{y:04d}"
+                except (ValueError, IndexError):
+                    pass
 
-            try:
-                if mode == "dmy4":
-                    d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                elif mode == "dmy2":
-                    d, mo = int(m.group(1)), int(m.group(2))
-                    y = 2000 + int(m.group(3))
-                elif mode == "dmy4_raw":
-                    d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                elif mode == "dmy2_raw":
-                    d, mo = int(m.group(1)), int(m.group(2))
-                    y = 2000 + int(m.group(3))
-                elif mode == "grid8":
-                    # "D1 D2 M1 M2 Y1 Y2 Y3 Y4"
-                    digits = [int(m.group(i)) for i in range(1, 9)]
-                    d = digits[0] * 10 + digits[1]
-                    mo = digits[2] * 10 + digits[3]
-                    y = digits[4] * 1000 + digits[5] * 100 + digits[6] * 10 + digits[7]
-                elif mode == "grid6":
-                    digits = [int(m.group(i)) for i in range(1, 7)]
-                    d = digits[0] * 10 + digits[1]
-                    mo = digits[2] * 10 + digits[3]
-                    y = 2000 + digits[4] * 10 + digits[5]
-                elif mode == "text_month":
-                    d = int(m.group(1))
-                    mo = cls._MONTH_MAP.get(m.group(2).lower()[:3], 0)
-                    y = int(m.group(3))
-                else:
+            # Priority 2: Extract continuous digit sequence if exactly 8 digits
+            digits_only = re.sub(r'[^\d]', '', cand_text)
+            if len(digits_only) == 8:
+                try:
+                    d = int(digits_only[:2])
+                    mo = int(digits_only[2:4])
+                    y = int(digits_only[4:])
+                    if 1 <= d <= 31 and 1 <= mo <= 12 and 1900 <= y <= 2100:
+                        return f"{d:02d}/{mo:02d}/{y:04d}"
+                except (ValueError, IndexError):
+                    pass
+
+            # Priority 3: Standard date patterns
+            total_digits = len(re.findall(r'\d', cand_text))
+            for pattern, mode in cls._DATE_PATTERNS:
+                # Do not truncate a 7+ digit string into a 6-digit match
+                if mode in ("grid6", "dmy2", "dmy2_raw") and total_digits >= 7:
                     continue
 
-                if 1 <= d <= 31 and 1 <= mo <= 12 and 1900 <= y <= 2100:
-                    return f"{d:02d}/{mo:02d}/{y:04d}"
-            except (ValueError, IndexError):
-                continue
+                m = pattern.search(cand_text)
+                if not m:
+                    continue
+
+                try:
+                    if mode == "dmy4":
+                        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                    elif mode == "dmy2":
+                        d, mo = int(m.group(1)), int(m.group(2))
+                        y = 2000 + int(m.group(3))
+                    elif mode == "dmy4_raw":
+                        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                    elif mode == "dmy2_raw":
+                        d, mo = int(m.group(1)), int(m.group(2))
+                        y = 2000 + int(m.group(3))
+                    elif mode == "grid8":
+                        digits = [int(m.group(i)) for i in range(1, 9)]
+                        d = digits[0] * 10 + digits[1]
+                        mo = digits[2] * 10 + digits[3]
+                        y = digits[4] * 1000 + digits[5] * 100 + digits[6] * 10 + digits[7]
+                    elif mode == "grid6":
+                        digits = [int(m.group(i)) for i in range(1, 7)]
+                        d = digits[0] * 10 + digits[1]
+                        mo = digits[2] * 10 + digits[3]
+                        y = 2000 + digits[4] * 10 + digits[5]
+                    elif mode == "text_month":
+                        d = int(m.group(1))
+                        mo = cls._MONTH_MAP.get(m.group(2).lower()[:3], 0)
+                        y = int(m.group(3))
+                    else:
+                        continue
+
+                    if 1 <= d <= 31 and 1 <= mo <= 12 and 1900 <= y <= 2100:
+                        return f"{d:02d}/{mo:02d}/{y:04d}"
+                except (ValueError, IndexError):
+                    continue
+
+            return None
+
+        # 1. Try raw cleaned text first
+        res = _evaluate_text(text)
+        if res:
+            return res
+
+        # 2. Try with OCR character lookalike normalization (O/o -> 0, I/l/| -> 1, S/s -> 5)
+        conf_text = (
+            text.replace('O', '0').replace('o', '0')
+                .replace('I', '1').replace('l', '1').replace('|', '1')
+        )
+        res = _evaluate_text(conf_text)
+        if res:
+            return res
 
         return None
 
@@ -160,8 +213,11 @@ class RegexEnsembleService:
         if not raw_text:
             return {"cheque_number": None, "micr_code": None, "transaction_code": None}
 
+        # Strip extraneous English words before character conversions
+        pre_cleaned = re.sub(r'(?i)\b(?![cdab]\b)[a-zA-Z]{2,}\b', ' ', raw_text)
+
         # Normalize common OCR confusions
-        cleaned = (raw_text
+        cleaned = (pre_cleaned
                    .replace('o', '0').replace('O', '0')
                    .replace('I', '1').replace('l', '1')
                    .replace('S', '5').replace('B', '8'))
@@ -172,11 +228,11 @@ class RegexEnsembleService:
 
         tokens = []
         for t in raw_tokens:
-            if len(t) == 6 or len(t) == 9 or len(t) == 2 or (10 <= len(t) <= 14):
+            if len(t) == 6 or len(t) == 9 or len(t) == 2 or (10 <= len(t) <= 13):
                 tokens.append(t)
-            elif len(t) == 15:
+            elif 14 <= len(t) <= 16:
                 tokens.extend([t[:6], t[6:]])
-            elif len(t) == 17 or len(t) == 18 or len(t) >= 21:
+            elif len(t) == 17 or len(t) == 18 or len(t) >= 19:
                 tokens.extend([t[:6], t[6:15], t[15:]])
             elif len(t) == 7 and t.startswith('0'):
                 tokens.append(t[1:])
@@ -189,14 +245,16 @@ class RegexEnsembleService:
             "transaction_code": None,
         }
 
-        # Strategy 1: sequential 4-tuple or 3-tuple
-        if len(tokens) >= 3:
-            if len(tokens[0]) == 6 and len(tokens[1]) == 9:
-                results["cheque_number"] = tokens[0]
-                results["micr_code"] = tokens[1]
-                if len(tokens) >= 4 and len(tokens[3]) == 2:
-                    results["transaction_code"] = tokens[3]
-                return results
+        # In CTS-2010, the leftmost token (tokens[0]) is strictly the 6-digit cheque number
+        if tokens and len(tokens[0]) == 6:
+            results["cheque_number"] = tokens[0]
+            if len(tokens) > 1 and (8 <= len(tokens[1]) <= 9):
+                results["micr_code"] = tokens[1].zfill(9) if len(tokens[1]) == 8 else tokens[1]
+            if len(tokens) > 3 and len(tokens[3]) == 2:
+                results["transaction_code"] = tokens[3]
+            elif len(tokens) > 2 and len(tokens[2]) == 2:
+                results["transaction_code"] = tokens[2]
+            return results
 
         # Strategy 2: find by length
         for t in tokens:
@@ -223,8 +281,8 @@ class RegexEnsembleService:
     # Date policy validation                                               #
     # ------------------------------------------------------------------ #
 
-    STALE_DAYS = 180      # 6 months
-    FUTURE_MAX_DAYS = 7   # post-dating tolerance
+    STALE_DAYS = 90       # 3 months — RBI CTS-2010: "VALID FOR 3 MONTHS ONLY" (printed on cheques)
+    FUTURE_MAX_DAYS = 180  # post-dating tolerance (up to 6 months is common in India for PDC)
 
     @classmethod
     def validate_date_policy(cls, date_str: Optional[str]) -> Dict:
@@ -273,7 +331,7 @@ class RegexEnsembleService:
             months_old = round(days_diff / 30.44, 1)
             result["message"] = (
                 f"STALE CHEQUE: Dated {date_str} — {months_old} months old "
-                f"(limit: 6 months / {cls.STALE_DAYS} days)"
+                f"(limit: 3 months / {cls.STALE_DAYS} days per RBI CTS-2010)"
             )
         elif days_diff < -cls.FUTURE_MAX_DAYS:
             result["is_future_dated"] = True

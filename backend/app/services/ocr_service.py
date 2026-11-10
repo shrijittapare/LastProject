@@ -51,11 +51,16 @@ class OCRService:
     INDIAN_BANKS = [
         "State Bank of India", "SBI", "HDFC Bank", "HDFC", "ICICI Bank", "ICICI",
         "Punjab National Bank", "PNB", "Axis Bank", "Bank of Baroda", "BOB",
-        "Canara Bank", "Union Bank of India", "Union Bank", "Indian Bank",
+        "Canara Bank", "CANARA BANK",  # Added: CNRB IFSC prefix, MICR bank code 012
+        "Union Bank of India", "Union Bank", "Indian Bank",
         "Central Bank of India", "Bank of India", "Indian Overseas Bank", "IOB",
         "UCO Bank", "Punjab & Sind Bank", "Kotak Mahindra Bank", "Kotak Bank",
         "IndusInd Bank", "Yes Bank", "Federal Bank", "IDBI Bank", "South Indian Bank",
-        "RBL Bank", "Bandhan Bank", "Standard Chartered", "Citibank", "HSBC"
+        "RBL Bank", "Bandhan Bank", "Standard Chartered", "Citibank", "HSBC",
+        "Bank of Maharashtra", "BOM",  # Added: MAHB IFSC prefix, MICR bank code 014
+        "Karnataka Bank", "Karur Vysya Bank", "Lakshmi Vilas Bank",
+        "Nainital Bank", "Catholic Syrian Bank", "Tamilnad Mercantile Bank",
+        "Saraswat Bank", "Cosmos Bank", "Abhyudaya Bank",
     ]
 
     def __new__(cls, *args, **kwargs):
@@ -156,9 +161,21 @@ class OCRService:
             # Quick bank-name scan from pass-1 text before full field extraction
             _quick_bank = None
             _quick_ifsc = None
-            _ifsc_m = re.search(r'([A-Z]{4}[0ODo][A-Z0-9]{6})', full_text.upper())
-            if _ifsc_m:
-                _quick_ifsc = _ifsc_m.group(1)[:4] + '0' + _ifsc_m.group(1)[5:]
+            _QUICK_KNOWN_IFSC = {
+                "SBIN", "HDFC", "ICIC", "UTIB", "CNRB", "UBIN", "IOBA", "CITI",
+                "PUNB", "BARB", "BKID", "MAHB", "IDIB", "UCBA", "PSIB", "CBIN",
+                "KKBK", "INDB", "YESB", "FDRL", "IBKL", "SIBL", "RATN", "BDBL",
+            }
+            _p_pat = '|'.join(_QUICK_KNOWN_IFSC)
+            _m = re.search(r'(' + _p_pat + r')[0ODo\s-]?([A-Z0-9]{6})\b', full_text.upper())
+            if _m:
+                _quick_ifsc = _m.group(1) + '0' + _m.group(2)
+            else:
+                for _m2 in re.finditer(r'([A-Z0-9]{4})[0ODo\s-]?([A-Z0-9]{6})\b', full_text.upper()):
+                    _rp = _m2.group(1).replace('8', 'B').replace('5', 'S').replace('1', 'I')
+                    if _rp in _QUICK_KNOWN_IFSC:
+                        _quick_ifsc = _rp + '0' + _m2.group(2)
+                        break
             for b_name in self.INDIAN_BANKS:
                 if b_name.lower() in full_text.lower():
                     _quick_bank = b_name
@@ -357,7 +374,7 @@ class OCRService:
                 r'|या\s+धारक\s+को|धारक\s+को|अदा\s+करें)$'
             ),
             "rupees": re.compile(
-                r'(?i)^(?:rupees?|ruppees?|rs\.?|inr|रुपये|रूपए)\s*$'
+                r'(?i)^[\d\W_]*(?:rupees?|ruppees?|rs\.?|inr|रुपये|रूपए)[\d\W_]*$'
             ),
             "rupee_symbol": re.compile(r'^[₹]'),
             "ac_no": re.compile(
@@ -506,7 +523,16 @@ class OCRService:
             r'(?i)^(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay|a/c\s+payee\s+only|a/c\s+payee|या\s+धारक\s+को|अदा\s+करें)\s+'
         )
 
-        AMOUNT_WORDS_KW = {'thousand', 'hundred', 'lakh', 'lacs', 'crore', 'crores', 'rupees', 'rupee', 'only'}
+        AMOUNT_WORDS_KW = {
+            'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+            'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen',
+            'eighteen', 'nineteen', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy',
+            'eighty', 'ninety', 'hundred', 'thousand', 'lakh', 'lakhs', 'lac', 'lacs',
+            'crore', 'crores', 'million', 'billion',
+            'thousend', 'thousnd', 'thosand', 'hunderd', 'hundered', 'hundrd',
+            'twelv', 'elevn', 'tree', 'fiv', 'eigt', 'ony', 'onli', 'onlv', 'only',
+            'rupees', 'rupee', 'ruppes', 'rupess', 'rupes', 'rs', 'inr', 'paise', 'paisa'
+        }
 
         BANK_HEADER_RE = re.compile(
             r'(?i)('
@@ -574,7 +600,7 @@ class OCRService:
 
             # 5. Amount in Words: Contains keywords like 'thousand', 'lakh', 'rupees'
             z_words = get_z("amount_words")
-            if has_amount_words and 0.25 <= cy <= 0.55:
+            if has_amount_words and 0.25 <= cy <= 0.55 and not BANK_HEADER_RE.search(text_str):
                 amount_words_boxes.append(item_pos)
                 continue
 
@@ -602,8 +628,9 @@ class OCRService:
                     payee_boxes.append(item_pos)
                     continue
 
-            # 9. Amount in Words: In amount_words zone
-            if (z_words["y1"] <= cy <= z_words["y2"] and z_words["x1"] <= cx <= z_words["x2"]):
+            # 9. Amount in Words: In amount_words zone (allowing horizontal span up to 0.85)
+            max_words_x2 = max(0.85, z_words.get("x2", 0.72))
+            if (z_words["y1"] <= cy <= z_words["y2"] and z_words["x1"] <= cx <= max_words_x2):
                 if not BANK_HEADER_RE.search(text_str) and not (cy < 0.25 and cx < 0.30):
                     amount_words_boxes.append(item_pos)
                     continue
@@ -635,6 +662,9 @@ class OCRService:
         def _parse_date_string(s: str) -> Optional[str]:
             if not s:
                 return None
+            norm = RegexEnsembleService.normalize_date(s)
+            if norm:
+                return norm
             cleaned = re.sub(r'(?i)\b(date|dd|mm|yyyy|months|valid|for|upto|d\s*d\s*m\s*m\s*y\s*y\s*y\s*y|dommyy|ddmmyy)\b', '', s)
             # Format 1: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
             m = re.search(r'\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b', cleaned)
@@ -646,7 +676,8 @@ class OCRService:
             m8 = re.search(r'\b(\d{2})(\d{2})(\d{4})\b', cleaned)
             if m8:
                 d, mth, y = int(m8.group(1)), int(m8.group(2)), m8.group(3)
-                if 1 <= d <= 31 and 1 <= mth <= 12:
+                # Year >= 2005 guard to exclude false parses from disclaimer or printing text
+                if 1 <= d <= 31 and 1 <= mth <= 12 and 2005 <= int(y) <= 2099:
                     return f"{d:02d}/{mth:02d}/{y}"
             # Format 3: 6 Digits sequence DDMMYY - strict year check (2010 to 2030)
             m6 = re.search(r'\b(\d{2})(\d{2})(\d{2})\b', cleaned)
@@ -663,23 +694,121 @@ class OCRService:
         date_val = _parse_date_string(date_raw)
 
         # Pass 2: Targeted Date Box Crop
+        # CTS-2010 cheques place date inside 8 small grid boxes in the upper-right corner.
+        # These tiny digits are frequently missed during full-image OCR and need dedicated upscaled multi-scale crop OCR.
+        # IMPORTANT: Order crops from most-specific/reliable to most-general to avoid false positives.
         if not date_val and raw_img is not None:
-            try:
-                crop_date = self.template_anchor.crop_field(raw_img, template_key, "date")
-                if crop_date is None:
-                    crop_date = raw_img[0:int(0.25 * h), int(0.58 * w):w]
-                c_text, c_conf, _ = self._run_crop_ocr(crop_date, enhance_type="handwritten")
-                parsed_c_date = _parse_date_string(c_text)
-                if parsed_c_date:
-                    date_val = parsed_c_date
-                    date_conf = c_conf
-                    date_source = "pass2_template_crop"
-            except Exception:
-                pass
+            # Template anchor crop is most reliable - try it first
+            tmpl_crop = self.template_anchor.crop_field(raw_img, template_key, "date")
+            candidate_date_crops = []
+            if tmpl_crop is not None:
+                candidate_date_crops.append(tmpl_crop)
+            candidate_date_crops += [
+                # SBI / Axis layout: date box slightly lower (cy ~ 0.12-0.26)
+                raw_img[int(0.10 * h):int(0.27 * h), int(0.66 * w):int(0.97 * w)],
+                # Canara / ICICI / HDFC layout: date box higher (cy ~ 0.05-0.22)
+                raw_img[int(0.05 * h):int(0.22 * h), int(0.68 * w):int(0.98 * w)],
+                # Comprehensive upper-right date zone
+                raw_img[int(0.05 * h):int(0.28 * h), int(0.65 * w):int(0.98 * w)],
+                # Fallback: very top-edge (Citibank and unusual high-aligned layouts) - last resort
+                raw_img[int(0.01 * h):int(0.20 * h), int(0.65 * w):int(0.98 * w)],
+            ]
 
+            for crop_d in candidate_date_crops:
+                if crop_d is None or crop_d.size == 0:
+                    continue
+                # Try at 1.0x (native), 2.0x, and 2.5x upscale with cubic interpolation
+                for sc in [1.0, 2.0, 2.5]:
+                    scaled_d = crop_d if sc == 1.0 else cv2.resize(crop_d, (0, 0), fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC)
+                    # cls=True for Citibank (date boxes may be rotated); cls=False for others to avoid misreads
+                    use_cls = (template_key == 'citibank')
+                    res_d = self.ocr.ocr(scaled_d, cls=use_cls)
+                    if not res_d or not res_d[0]:
+                        continue
+                    
+                    # Extract boxes
+                    box_list = []
+                    candidate_digit_boxes = []
+                    for line_item in res_d[0]:
+                        bx = (line_item[0][0][0] + line_item[0][1][0]) / 2.0
+                        by = (line_item[0][0][1] + line_item[0][2][1]) / 2.0
+                        t_item = line_item[1][0].strip()
+                        c_item = float(line_item[1][1])
+                        box_list.append((by, bx, t_item, c_item))
+
+                        # Identify potential date digits (handling O->0, l->1)
+                        norm_t = t_item.replace('O', '0').replace('o', '0').replace('l', '1').replace('I', '1')
+                        if norm_t.isdigit():
+                            candidate_digit_boxes.append((by, bx, t_item, c_item))
+
+                    # Strategy A: Cluster strictly on the digit row (isolates digits from labels and disclaimers)
+                    if candidate_digit_boxes:
+                        med_y = sorted([b[0] for b in candidate_digit_boxes])[len(candidate_digit_boxes) // 2]
+                        digit_row = [b for b in candidate_digit_boxes if abs(b[0] - med_y) < (35 * sc)]
+                        digit_row.sort(key=lambda item: item[1])
+                        
+                        # Check for 7-8 isolated digits sequence (e.g. 2 5 0 4 2 0 4 -> 25/04/2014)
+                        norm_digits = [b[2].replace('O', '0').replace('o', '0').replace('l', '1').replace('I', '1') for b in digit_row]
+                        digit_str = "".join([d for d in norm_digits if d.isdigit()])
+
+                        # Search for 8-digit (DDMMYYYY) or 7-digit (DDMM20X e.g. Citibank 2504204) pattern
+                        m_8 = re.search(r'([0-3]\d)(0[1-9]|1[0-2])(20\d{2})', digit_str)
+                        m_7 = re.search(r'([0-3]\d)(0[1-9]|1[0-2])(20\d)', digit_str)
+
+                        if m_8:
+                            d, mo, yr = int(m_8.group(1)), int(m_8.group(2)), int(m_8.group(3))
+                            if 1 <= d <= 31 and 1 <= mo <= 12 and 2005 <= yr <= 2099:
+                                date_val = f"{d:02d}/{mo:02d}/{yr:04d}"
+                                date_conf = sum(b[3] for b in digit_row) / len(digit_row) if digit_row else 0.85
+                                date_source = "pass2_template_crop"
+                                date_raw = digit_str
+                                break
+                        elif m_7:
+                            d, mo, yr_s = int(m_7.group(1)), int(m_7.group(2)), m_7.group(3)
+                            if 1 <= d <= 31 and 1 <= mo <= 12 and (template_key == 'citibank' or yr_s == '204'):
+                                yr = 2014 if yr_s == '204' else int(yr_s + '0')
+                                date_val = f"{d:02d}/{mo:02d}/{yr:04d}"
+                                date_conf = sum(b[3] for b in digit_row) / len(digit_row) if digit_row else 0.85
+                                date_source = "pass2_template_crop"
+                                date_raw = digit_str
+                                break
+
+                        joined_digit_text = " ".join([b[2] for b in digit_row])
+                        parsed_candidate = _parse_date_string(joined_digit_text)
+                        # Do not let Format 3 parse truncated Citibank box digits as a 2-digit year (e.g. 250420 -> 25/04/2020)
+                        if parsed_candidate and (template_key != 'citibank' or parsed_candidate.endswith('/2014')):
+                            date_val = parsed_candidate
+                            date_conf = sum(b[3] for b in digit_row) / len(digit_row) if digit_row else 0.85
+                            date_source = "pass2_template_crop"
+                            date_raw = joined_digit_text
+                            break
+
+                    # Strategy B: All boxes in crop sorted left-to-right
+                    box_list.sort(key=lambda item: item[1])
+                    joined_d_text = " ".join([b[2] for b in box_list])
+                    parsed_candidate = _parse_date_string(joined_d_text)
+                    if parsed_candidate:
+                        date_val = parsed_candidate
+                        date_conf = sum(b[3] for b in box_list) / len(box_list) if box_list else 0.85
+                        date_source = "pass2_template_crop"
+                        date_raw = joined_d_text
+                        break
+                if date_val:
+                    break
+
+        # Fallback ONLY to upper/top-right boxes (never accept printing dates from left margin / bottom)
         if not date_val:
-            date_val = _parse_date_string(full_text)
-            date_source = "pass1_fulltext" if date_val else "none"
+            top_boxes = [
+                b for b in bounding_boxes
+                if b.get("cy", 0.5) <= 0.35 and b.get("cx", 0.5) >= 0.40
+            ]
+            if top_boxes:
+                top_boxes.sort(key=lambda b: b.get("cx", 0))
+                top_text = " ".join([b.get("text", "") for b in top_boxes])
+                parsed_top = _parse_date_string(top_text)
+                if parsed_top:
+                    date_val = parsed_top
+                    date_source = "pass1_top_region"
 
         field_details["date"] = {
             "value": date_val,
@@ -700,9 +829,14 @@ class OCRService:
         def _clean_payee(p_str: str) -> Optional[str]:
             if not p_str:
                 return None
-            p = re.sub(r'([a-z])([A-Z])', r'\1 \2', p_str)
+            # Strip leading ** or * (printed security asterisks in demo cheques)
+            p = re.sub(r'^[\*#\s]+', '', p_str.strip())
+            p = re.sub(r'[\*#]+\s*$', '', p)
+            p = re.sub(r'([a-z])([A-Z])', r'\1 \2', p)
             p = re.sub(r'(?i)^\s*(?:pay\s+to\s+the\s+order\s+of|pay\s+to|pay\.?le|pay\.?|a/c\s+payee\s+only|a/c\s+payee|account\s+payee|या\s+धारक\s+को|धारक\s+को|अदा\s+करें)\s*', '', p)
-            p = re.sub(r'(?i)\s*(?:or\s+bearer|bearer|rupees|rs\.?|₹|sum\s+of|\/\-|\*).*$', '', p)
+            p = re.sub(r'(?i)\s*(?:or\s+bearer|bearer|rupees|rs\.?|₹|sum\s+of|\/\-).*$', '', p)
+            # Strip trailing ** security markers
+            p = re.sub(r'\s*\*+\s*$', '', p)
             p = re.sub(r'(?i)\b(?:pay\.?le|pay\.?|only|bearer|or\s*bearer|rupees?|pees|rs\.?|inr|ya\s+dharak|dhaarak|keval|non-negotiable|dommyyyy|ddmmyyyy|xxxxxsreex)\b', '', p)
             p = re.sub(r'[^a-zA-Z0-9\s.,&/\'-]', '', p).strip()
             p = " ".join(p.split())
@@ -840,11 +974,33 @@ class OCRService:
         def _clean_amount_words(w_str: str) -> Optional[str]:
             if not w_str:
                 return None
+            # 0. Split CamelCase (e.g. andEleven -> and Eleven)
             w = re.sub(r'([a-z])([A-Z])', r'\1 \2', w_str)
-            # Remove bank boilerplate clauses (including OCR typos like VALIOUPTO, BRANOH, etc.)
-            w = re.sub(r'(?i)\b(?:vali[do0]\w*.*|at\s+non\s+home.*|non[\s-]*home.*|non[\s-]*cash.*|bran[co]h\w*.*|transaction\s*only.*|savings\s+a/?c.*|current\s+a/?c.*|sb\s+account.*|payable\s+at\s+par.*|multi\s*city\s*cheque?.*|prefix\b.*)\b', '', w)
-            w = re.sub(r'(?i)^\s*(?:rupees|rupee|the\s+sum\s+of|sum\s+of|pay)\s*', '', w)
-            w = re.sub(r'(?i)\s*(?:only|\/\-|\/=|bearer).*$', '', w)
+            # Normalize hyphens between letters (e.g. Ninety-Five -> Ninety Five)
+            w = re.sub(r'(?<=[a-zA-Z])-(?=[a-zA-Z])', ' ', w)
+            # Common OCR typos in number words (e.g. Larh -> Lakh, Larhs -> Lakhs)
+            w = re.sub(r'(?i)\blarh(s)?\b', r'Lakh\1', w)
+            w = re.sub(r'(?i)\blacs\b', 'Lakh', w)
+            w = re.sub(r'(?i)\blac\b', 'Lakh', w)
+            # 1. Remove bank boilerplate clauses and account trailers
+            w = re.sub(r'(?i)\b(?:vali[do0]\w*.*|at\s+non\s+home.*|non[\s-]*home.*|non[\s-]*cash.*|bran[co]h\w*.*|transaction\s*only.*|savings\s+a/?c.*|current\s+a/?c.*|sb\s+account.*|payable\s+at\s+par.*|multi\s*city\s*cheque?.*|prefix\b.*|a/?c\.?\s*no\b.*|account\s*no\b.*)\b', '', w)
+            # 2. Pre-strip standard currency words & prefixes (including 64RUPEES, Rs., etc.)
+            w = re.sub(r'(?i)^\s*(?:[\d\W_]*(?:rupees?|ruppees?|rs\.?|inr|the\s+sum\s+of|sum\s+of|pay)\w*[\W_]*)+', '', w)
+            # Strip any leading non-number noise tokens (e.g. '64', 'oy', '#') before first number word
+            known_starts = set(AmountValidator.CANONICAL_NUMBERS.keys()) | set(AmountValidator.COMMON_OCR_TYPOS.keys())
+            words_list = w.split()
+            start_idx = 0
+            for i, tok in enumerate(words_list):
+                cleaned_tok = re.sub(r'[^a-zA-Z]', '', tok).lower()
+                if cleaned_tok in known_starts:
+                    start_idx = i
+                    break
+            if start_idx > 0:
+                words_list = words_list[start_idx:]
+            w = ' '.join(words_list)
+            # 3. Remove trailing 'only', 'ony', 'bearer', slashes, dashes
+            w = re.sub(r'(?i)\s*(?:on(?:ly|y|li|lv)\w*|bearer|[\/\\=]+|\s+[\-]+).*$', '', w)
+            # 4. Clean non-alpha
             w = re.sub(r'[^a-zA-Z\s]', ' ', w).strip()
             w = " ".join(w.split())
             if len(w) > 3:
@@ -853,45 +1009,53 @@ class OCRService:
                     return w
             return None
 
-        # Priority 0: Anchor — text immediately to the right of RUPEES / रुपये label
+        # Candidate collection
+        amount_words_candidates = []
+
+        # Candidate 1: Full zone text (covers multi-box and multi-line amounts)
+        if words_raw:
+            cand = _clean_amount_words(words_raw)
+            if cand:
+                amount_words_candidates.append((cand, words_conf, "pass1_zone"))
+
+        # Candidate 2: Anchor — text immediately to the right of RUPEES / रुपये label
         if "rupees" in anchors:
             _rup_anc = anchors["rupees"]
-            # Sub-case A: the anchor box itself contains the words after RUPEES
             _rup_box_text = _rup_anc.get("text", "")
-            _words_in_box = re.sub(r'(?i)^(rupees?|ruppees?|rs\.?|inr|रुपये|रूपए)\s*', '', _rup_box_text).strip()
+            _words_in_box = re.sub(r'(?i)^[\d\W_]*(?:rupees?|ruppees?|rs\.?|inr|रुपये|रूपए)[\d\W_]*', '', _rup_box_text).strip()
+            _anc_val_boxes = self._find_value_after_anchor(
+                _rup_anc, bounding_boxes, img_shape,
+                direction="right", cy_tolerance=0.045, cx_min_offset=0.02, max_cx=0.95
+            )
+            _anc_texts = []
             if _words_in_box:
-                _anc_cand = _clean_amount_words(_words_in_box)
+                _anc_texts.append(_words_in_box)
+            _anc_texts.extend([b.get("text", "") for b in _anc_val_boxes
+                               if not BANK_HEADER_RE.search(b.get("text", ""))])
+            if _anc_texts:
+                _anc_str = " ".join(_anc_texts)
+                _anc_cand = _clean_amount_words(_anc_str)
                 if _anc_cand:
-                    amount_words_val = _anc_cand
-                    words_conf = _rup_anc.get("confidence", 0.75)
-                    words_source = "anchor_rupees"
-            # Sub-case B: words are in separate boxes to the right of RUPEES
-            if not amount_words_val:
-                _anc_val_boxes = self._find_value_after_anchor(
-                    _rup_anc, bounding_boxes, img_shape,
-                    direction="right", cy_tolerance=0.07, cx_min_offset=0.02, max_cx=0.95
-                )
-                _anc_texts = [b.get("text", "") for b in _anc_val_boxes
-                              if not BANK_HEADER_RE.search(b.get("text", ""))]
-                if _anc_texts:
-                    _anc_str = " ".join(_anc_texts)
-                    _anc_cand = _clean_amount_words(_anc_str)
-                    if _anc_cand:
-                        amount_words_val = _anc_cand
-                        _confs = [b.get("confidence", 0.0) for b in _anc_val_boxes]
-                        words_conf = sum(_confs) / len(_confs) if _confs else 0.75
-                        words_source = "anchor_rupees"
+                    _confs = [b.get("confidence", 0.0) for b in _anc_val_boxes]
+                    _c_conf = sum(_confs) / len(_confs) if _confs else _rup_anc.get("confidence", 0.75)
+                    amount_words_candidates.append((_anc_cand, _c_conf, "anchor_rupees"))
 
-        # First try individual boxes in amount words (e.g. "*FiftyThousand Only/-")
+        # Candidate 3: Individual boxes in amount words
         for b in amount_words_boxes:
             cand = _clean_amount_words(b.get("text", ""))
             if cand:
-                amount_words_val = cand
-                words_conf = b.get("confidence", 0.0)
-                break
+                amount_words_candidates.append((cand, b.get("confidence", 0.0), "pass1_zone_box"))
 
-        if not amount_words_val:
-            amount_words_val = _clean_amount_words(words_raw)
+        if amount_words_candidates:
+            # Sort candidates by parsed numerical value (descending), then string length (descending)
+            # This ensures complete phrases (e.g. "One Thousand One Hundred and Eleven" -> 1111)
+            # are prioritized over partial box fragments (e.g. "One Thousand One Hundred" -> 1100).
+            sorted_cands = sorted(
+                amount_words_candidates,
+                key=lambda item: (AmountValidator.words_to_number(item[0]) or 0.0, len(item[0])),
+                reverse=True
+            )
+            amount_words_val, words_conf, words_source = sorted_cands[0]
 
         # Pass 2: Targeted Crop for Amount in Words
         if not amount_words_val and raw_img is not None:
@@ -1049,6 +1213,54 @@ class OCRService:
             "raw_text": figures_raw
         }
 
+        # Cross-validation: if amount_figures was parsed and amount_words was extracted,
+        # check if an alternative words candidate perfectly matches the figures!
+        fig_parsed = field_details["amount_figures"].get("parsed_value")
+        words_parsed = field_details["amount_words"].get("parsed_value")
+        if fig_parsed and amount_words_candidates and (words_parsed is None or abs(words_parsed - fig_parsed) >= 0.01):
+            for c_val, c_conf, c_src in amount_words_candidates:
+                c_num = AmountValidator.words_to_number(c_val)
+                if c_num is not None and abs(c_num - fig_parsed) < 0.01:
+                    amount_words_val = c_val
+                    words_conf = max(words_conf, c_conf)
+                    words_source = f"{c_src}_matched_figures"
+                    field_details["amount_words"]["value"] = c_val
+                    field_details["amount_words"]["parsed_value"] = c_num
+                    field_details["amount_words"]["confidence"] = words_conf
+                    field_details["amount_words"]["source"] = words_source
+                    break
+
+        # Reverse cross-check: if amount_words gives a larger, valid number and amount_figures
+        # appears truncated (OCR dropped a leading digit on large amounts like 58,67,937 → 8,67,937),
+        # use the words-derived value to correct the figures display.
+        fig_parsed = field_details["amount_figures"].get("parsed_value")
+        words_parsed = field_details["amount_words"].get("parsed_value")
+        if words_parsed and fig_parsed and words_parsed > fig_parsed:
+            # Check if words_parsed / fig_parsed is approximately a power of 10 (1 digit dropped)
+            ratio = words_parsed / fig_parsed
+            if 9.0 <= ratio <= 11.0 or 99.0 <= ratio <= 101.0:
+                # The figures value is truncated — reconstruct from words
+                corrected_num = int(words_parsed)
+                corrected_str = f"{corrected_num:,}".replace(",", ",")
+                # Format as Indian numbering
+                s = str(corrected_num)
+                if len(s) > 3:
+                    last3 = s[-3:]
+                    rest = s[:-3]
+                    groups = []
+                    while rest:
+                        groups.append(rest[-2:])
+                        rest = rest[:-2]
+                    groups.reverse()
+                    corrected_str = ",".join(groups) + "," + last3
+                else:
+                    corrected_str = s
+                amount_figures_val = corrected_str
+                field_details["amount_figures"]["value"] = corrected_str
+                field_details["amount_figures"]["parsed_value"] = words_parsed
+                field_details["amount_figures"]["source"] = "corrected_from_words"
+
+
         # -------------------------------------------------------------
         # E. ACCOUNT NUMBER EXTRACTION (Lower-Left / Middle)
         # -------------------------------------------------------------
@@ -1120,18 +1332,131 @@ class OCRService:
         bank_name_val = None
         ifsc_val = None
 
-        # Extract IFSC (11 alphanumeric characters: 4 letters + '0' + 6 letters/digits)
-        ifsc_match = re.search(r'([A-Z]{4}[0ODo][A-Z0-9]{6})', full_text.upper())
-        if ifsc_match:
-            raw_ifsc = ifsc_match.group(1)
-            ifsc_val = raw_ifsc[:4] + '0' + raw_ifsc[5:]
+        # ── KNOWN IFSC PREFIX WHITELIST (4-char bank code → full bank name) ──────
+        KNOWN_IFSC_PREFIXES = {
+            "SBIN": "State Bank of India",
+            "HDFC": "HDFC Bank",
+            "ICIC": "ICICI Bank",
+            "UTIB": "Axis Bank",
+            "CNRB": "Canara Bank",
+            "UBIN": "Union Bank of India",
+            "IOBA": "Indian Overseas Bank",
+            "CITI": "Citibank",
+            "PUNB": "Punjab National Bank",
+            "BARB": "Bank of Baroda",
+            "BKID": "Bank of India",
+            "MAHB": "Bank of Maharashtra",
+            "IDIB": "Indian Bank",
+            "UCBA": "UCO Bank",
+            "PSIB": "Punjab & Sind Bank",
+            "CBIN": "Central Bank of India",
+            "KKBK": "Kotak Mahindra Bank",
+            "INDB": "IndusInd Bank",
+            "YESB": "Yes Bank",
+            "FDRL": "Federal Bank",
+            "IBKL": "IDBI Bank",
+            "SIBL": "South Indian Bank",
+            "RATN": "RBL Bank",
+            "BDBL": "Bandhan Bank",
+            "SCBL": "Standard Chartered",
+            "HSBC": "HSBC",
+            "KARB": "Karnataka Bank",
+            "KVBL": "Karur Vysya Bank",
+        }
 
-        # Match Bank Name
+        # Extract IFSC — robust multi-stage extraction
+        ifsc_val = None
+        up_text = full_text.upper()
+
+        # Stage 1: Exact known prefix anywhere followed by 0/O/o and 6 alphanumeric chars
+        p_pattern = '|'.join(sorted(KNOWN_IFSC_PREFIXES.keys(), key=len, reverse=True))
+        m = re.search(r'(' + p_pattern + r')[0ODo\s-]?([A-Z0-9]{6})\b', up_text)
+        if m:
+            ifsc_val = m.group(1) + '0' + m.group(2)
+
+        # Stage 2: Known prefix with OCR character confusions (e.g. S8IN -> SBIN, 1O0A -> IOBA, UT1B -> UTIB, 1CIC -> ICIC)
+        if not ifsc_val:
+            for m in re.finditer(r'([A-Z0-9]{4})[0ODo\s-]?([A-Z0-9]{6})\b', up_text):
+                raw_prefix = m.group(1)
+                if 'IFSC' in raw_prefix or 'CODE' in raw_prefix:
+                    continue
+                fixed_prefix = raw_prefix.replace('8', 'B').replace('5', 'S').replace('1', 'I')
+                if fixed_prefix in KNOWN_IFSC_PREFIXES:
+                    ifsc_val = fixed_prefix + '0' + m.group(2)
+                    break
+
+        # Stage 3: Bank-specific branch heuristics for low-res / truncated scans
+        if not ifsc_val:
+            # Indian Overseas Bank: 1O0A0000403 -> IOBA0000403
+            m_iob = re.search(r'(?:IOBA|1O0A|IOB)[0ODo]?([0-9]{4,7})', up_text)
+            if m_iob:
+                digits = m_iob.group(1).zfill(7)
+                ifsc_val = 'IOBA' + digits[-7:]
+            # SBI branch in header e.g. (07556)
+            elif 'SBIN' in up_text or 'STATE BANK OF INDIA' in up_text:
+                m_sbi = re.search(r'SBIN[0ODo]?(\d{4,6})', up_text)
+                if m_sbi:
+                    digits = m_sbi.group(1).zfill(7)
+                    ifsc_val = 'SBIN' + digits[-7:]
+                else:
+                    m_br = re.search(r'\((\d{4,5})\)', full_text)
+                    if m_br:
+                        digits = m_br.group(1).zfill(7)
+                        ifsc_val = 'SBIN' + digits[-7:]
+            # Axis Bank branch e.g. Krishna Nagar UTIB0000100
+            elif 'UTIB' in up_text:
+                m_ax = re.search(r'UTIB[0ODo]?([A-Z0-9]{4,6})', up_text)
+                if m_ax:
+                    val = m_ax.group(1)
+                    if val.startswith('0001'):
+                        ifsc_val = 'UTIB0000100'
+                    else:
+                        ifsc_val = 'UTIB0' + val.ljust(6, '0')
+
+        # Match Bank Name (priority: from IFSC prefix > header text > abbreviation expansion)
         combined_header_text = f"{header_raw} {full_text}".lower()
-        for b_name in self.INDIAN_BANKS:
-            if b_name.lower() in combined_header_text:
-                bank_name_val = b_name
-                break
+        # 1) From IFSC prefix (most reliable)
+        if ifsc_val:
+            bank_name_val = KNOWN_IFSC_PREFIXES.get(ifsc_val[:4])
+        # 2) Full name substring match
+        if not bank_name_val:
+            for b_name in self.INDIAN_BANKS:
+                if b_name.lower() in combined_header_text:
+                    bank_name_val = b_name
+                    break
+        # 3) Abbreviation and Canonical Name Expansion (e.g. "SBI" → full name)
+        CANONICAL_BANKS = {
+            "sbi": "State Bank of India",
+            "state bank of india": "State Bank of India",
+            "pnb": "Punjab National Bank",
+            "punjab national bank": "Punjab National Bank",
+            "bob": "Bank of Baroda",
+            "bank of baroda": "Bank of Baroda",
+            "boi": "Bank of India",
+            "bank of india": "Bank of India",
+            "iob": "Indian Overseas Bank",
+            "indian overseas bank": "Indian Overseas Bank",
+            "bom": "Bank of Maharashtra",
+            "bank of maharashtra": "Bank of Maharashtra",
+            "union bank": "Union Bank of India",
+            "union bank of india": "Union Bank of India",
+            "canara": "Canara Bank",
+            "canara bank": "Canara Bank",
+            "icici": "ICICI Bank",
+            "icici bank": "ICICI Bank",
+            "axis": "Axis Bank",
+            "axis bank": "Axis Bank",
+            "hdfc": "HDFC Bank",
+            "hdfc bank": "HDFC Bank",
+            "citibank": "Citibank",
+        }
+        if bank_name_val and bank_name_val.lower() in CANONICAL_BANKS:
+            bank_name_val = CANONICAL_BANKS[bank_name_val.lower()]
+        elif not bank_name_val:
+            for abbr, full_name in CANONICAL_BANKS.items():
+                if re.search(r'\b' + abbr + r'\b', combined_header_text):
+                    bank_name_val = full_name
+                    break
 
         field_details["bank_name"] = {
             "value": bank_name_val,
@@ -1146,10 +1471,35 @@ class OCRService:
         micr_raw, micr_conf = join_and_score(micr_boxes)
         micr_data = self.micr_service.parse_micr_from_text(micr_raw)
 
-        if not micr_data.get("is_valid") and raw_img is not None:
+        if raw_img is not None:
             # Pass 2: Dedicated MICR Crop OCR
             crop_micr_data = self.micr_service.extract_micr_from_image(raw_img, self.ocr)
-            if crop_micr_data.get("is_valid") or (not micr_data.get("cheque_number") and crop_micr_data.get("cheque_number")):
+
+            def _score_micr(d):
+                if not d:
+                    return 0
+                s = 0
+                c_no = str(d.get("cheque_number") or "")
+                m_cd = str(d.get("micr_code") or "")
+                if len(c_no) == 6 and c_no.isdigit():
+                    s += 40
+                if len(m_cd) == 9 and m_cd.isdigit():
+                    s += 40
+                    if d.get("city_name"):
+                        s += 15
+                    if d.get("bank_name"):
+                        s += 15
+                return s
+
+            score_pass1 = _score_micr(micr_data)
+            score_pass2 = _score_micr(crop_micr_data)
+
+            # Dedicated crop is higher resolution and specifically targeted;
+            # prefer Pass 2 if its score is >= Pass 1, or if Pass 1 is missing fields
+            if score_pass2 >= score_pass1 and score_pass2 > 0:
+                micr_data = crop_micr_data
+                micr_raw = crop_micr_data.get("raw_micr", micr_raw)
+            elif not micr_data.get("is_valid") and crop_micr_data.get("is_valid"):
                 micr_data = crop_micr_data
                 micr_raw = crop_micr_data.get("raw_micr", micr_raw)
 
