@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: chequeshield-backend
+    runtime: docker
+    rootDir: backend
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite:///./cheque_fraud_db.sqlite3
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "1440"
+      - key: AUTH_ENFORCE
+        value: "true"
